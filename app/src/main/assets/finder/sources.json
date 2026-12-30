@@ -1,0 +1,22 @@
+[
+  {
+    "id": "gutenberg",
+    "name": "Project Gutenberg",
+    "kind": "direct",
+    "enabled": true,
+    "search": {
+      "type": "json",
+      "url": "https://gutendex.com/books/?search={q}",
+      "map": {
+        "item": "results[]",
+        "title": "title",
+        "author": "authors[].name",
+        "formats": "formats",
+        "id": "id",
+        "lang": "languages[]"
+      }
+    },
+    "pick": "text/plain",
+    "page": "https://www.gutenberg.org/ebooks/{id}"
+  }
+]

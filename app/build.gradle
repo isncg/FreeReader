@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application'
+}
+
+// 版本号唯一数据源：仓库根目录 version.properties（build.sh 维护）
+def versionProps = new Properties()
+rootProject.file("version.properties").withInputStream { versionProps.load(it) }
+def vMajor = (versionProps.getProperty("major") ?: "0").toInteger()
+def vMinor = (versionProps.getProperty("minor") ?: "0").toInteger()
+def vPatch = (versionProps.getProperty("patch") ?: "1").toInteger()
+def vName = "${vMajor}.${vMinor}.${vPatch}"
+def vCode = (versionProps.getProperty("code") ?: "").trim()
+vCode = vCode.isEmpty() ? (vMajor * 10000 + vMinor * 100 + vPatch) : vCode.toInteger()
+
+android {
+    namespace 'com.freereader.android'
+    compileSdk 34
+    buildToolsVersion '36.1.0'
+
+    defaultConfig {
+        applicationId 'com.freereader.android'
+        minSdk 26
+        targetSdk 34
+        versionCode vCode
+        versionName vName
+    }
+
+    buildTypes {
+        release { minifyEnabled false }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // Typeface.createFromAsset 走 AssetManager.openFd，字体必须不压缩存储
+    androidResources {
+        noCompress += ['ttf', 'otf']
+    }
+}
+
+// 内嵌 sherpa-onnx 运行时：AAR 里的 Java/Kotlin 接口类（本地 jar，不联网拉依赖），
+// kotlin-stdlib 由 AGP 的 Kotlin 插件自带；原生库在 app/src/main/jniLibs/arm64-v8a/
+// （libonnxruntime.so + libsherpa-onnx-jni.so）。
+dependencies {
+    implementation files('libs/sherpa-onnx-classes.jar')
+}

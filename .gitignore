@@ -1,0 +1,29 @@
+# 构建产物
+build/
+app/build/
+.gradle/
+local.properties
+*.apk
+*.aab
+
+# 签名/密钥/凭据（绝不能进仓库）
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+
+# 日志与诊断输出
+*.log
+*.hprof
+captures/
+
+# 原生/IDE 临时产物
+.cxx/
+*.iml
+.idea/
+.kotlin/
+
+# 工具临时产物
+tools/out/
+tools/fonts/src/

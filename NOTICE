@@ -1,0 +1,26 @@
+FreeReader
+Copyright 2026 FreeReader contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles third-party components under their own licenses:
+
+  - Noto Serif SC (subset), SIL Open Font License 1.1
+    Copyright 2012 Google Inc. All Rights Reserved.
+    License text: app/src/main/assets/licenses/noto-serif-sc-OFL.txt
+
+  - sherpa-onnx 2.0.4 (native JNI library + Java/Kotlin API classes),
+    Apache License 2.0, Copyright k2-fsa / sherpa-onnx contributors
+    License text: app/src/main/assets/licenses/sherpa-onnx-LICENSE.txt
+
+  - ONNX Runtime (libonnxruntime.so), MIT License,
+    Copyright (c) Microsoft Corporation
+    License text: app/src/main/assets/licenses/onnxruntime-LICENSE.txt
+
+  - Kotlin standard library, Apache License 2.0,
+    Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors
+    License text: app/src/main/assets/licenses/kotlin-stdlib-LICENSE.txt
+
+Detailed component list and notes (including the additional libraries
+statically linked inside the sherpa-onnx prebuilt native library) are in
+THIRD_PARTY_NOTICES.md.
