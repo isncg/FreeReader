@@ -19,6 +19,7 @@ public final class TestRun {
         runSuite("archive", TestArchive::run);
         runSuite("epub", TestEpub::run);
         runSuite("grouping", TestGrouping::run);
+        runSuite("progress", TestProgressIo::run);
         runSuite("excerpt", TestExcerpt::run);
         runSuite("pdf", TestPdf::run);
         runSuite("pdflinks", TestPdfLinks::run);

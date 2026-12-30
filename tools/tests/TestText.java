@@ -69,6 +69,12 @@ public final class TestText {
         }
         eq(parts.get(0).text.length() + parts.get(1).text.length() + parts.get(2).text.length(),
                 big.length(), "split: total text preserved");
+        String wide = repeatX(ChapterSplit.MAX_SECTION_CHARS - 1) + "𠮷甲";
+        List<ChapterSplit.Chapter> hard = ChapterSplit.split(wide);
+        check(hard.size() == 2 && hard.get(1).text.startsWith("𠮷甲"), "split: 64K 硬切不拆代理对");
+        List<ChapterSplit.Chapter> exact = ChapterSplit.split(repeatX(ChapterSplit.MAX_SECTION_CHARS));
+        check(exact.size() == 1 && exact.get(0).text.length() <= ChapterSplit.MAX_SECTION_CHARS,
+                "split: 恰好 64K 不追加越界换行或空节");
     }
 
     private static void txtParser() {
@@ -155,6 +161,15 @@ public final class TestText {
         eq(toc2.sections.get(1).title, "第2章 台球", "toc marker: chapter2 title");
         eq(toc2.sections.get(1).blocks.get(1).plainText(),
                 "汪淼坐在丁仪的旁边。", "toc marker: chapter2 body");
+
+        Book shortBook = TxtParser.parseText("目录\n1. 春\n2. 夏\n第一章 春\n天亮了。\n他起身。\n第二章 夏\n下雨了。", "书");
+        eq(shortBook.sections.size(), 2, "编号目录后保留短章");
+        eq(shortBook.sections.get(0).flatText, "第一章 春\n天亮了。\n他起身。\n", "短句正文不属于目录");
+        eq(shortBook.sections.get(shortBook.sections.size() - 1).flatText, "第二章 夏\n下雨了。\n", "保留末尾单行正文");
+        Book poem = TxtParser.parseText("目录\n春日\n风吹过\n灯亮了", "诗");
+        check(poem.sections.get(0).flatText.contains("春日\n风吹过\n灯亮了"), "无法证明是目录时保留短行");
+        Book single = TxtParser.parseText("目录\n第一章 甲\n「走！」", "书");
+        eq(single.sections.get(0).flatText, "第一章 甲\n「走！」\n", "不删除没有重复的正文标题和对话");
 
         // 无目录标记：连续标题串（目录堆叠）+ 串尾重复标题是正文标题
         Book toc3 = TxtParser.parseText(

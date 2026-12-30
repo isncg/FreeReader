@@ -217,19 +217,7 @@ public final class EpubParser {
         }
         if (spineItems.isEmpty()) throw new EpubException("CORRUPT", "EPUB 的 spine 里没有可阅读内容");
 
-        // 5) 全局 CSS（manifest 里所有 text/css，按 manifest 顺序）
-        CssSheet globalCss = new CssSheet();
-        for (Item it : manifest.values()) {
-            boolean css = it.mediaType.contains("css") || it.path.toLowerCase(Locale.ROOT).endsWith(".css");
-            if (!css) continue;
-            Archives.Entry ce = entryOf(entries, lowerIndex, it.path);
-            if (ce == null) continue;
-            Archives.Extract ex = Archives.extractZipEntry(data, ce, MAX_CSS_BYTES);
-            if (!ex.ok || ex.data == null) continue;
-            globalCss.parse(EncodingDetect.decodeText(ex.data));
-        }
-
-        // 6) 目录标题（EPUB3 nav 优先，EPUB2 NCX 补齐）
+        // 5) 目录标题（EPUB3 nav 优先，EPUB2 NCX 补齐）
         Map<String, String> tocTitles = new LinkedHashMap<>();
         for (Item it : manifest.values()) {
             if (it.properties.contains("nav")) {
@@ -248,9 +236,7 @@ public final class EpubParser {
         }
         if (ncx != null) parseNcx(data, entries, lowerIndex, ncx.path, tocTitles);
 
-        // 7) 逐 spine 项解析 XHTML
-        Map<String, byte[]> resources = new LinkedHashMap<>();
-        Map<String, byte[]> imageCache = new HashMap<>();
+        // 6) 逐 spine 项解析 XHTML
         final long[] resourceBytes = {0L};
 
         for (Item it : spineItems) {
@@ -263,18 +249,14 @@ public final class EpubParser {
             XmlLite.Node body = doc.find("body");
             if (body == null) body = doc;
 
-            CssSheet docCss = globalCss.copy();
-            for (XmlLite.Node style : doc.findAll("style")) {
-                String type = lower(style.attr("type"));
-                if (!type.isEmpty() && !type.contains("css")) continue;
-                docCss.parse(style.rawText());
-            }
+            CssSheet docCss = new CssSheet();
+            parseStyles(doc, dirOf(it.path), docCss, data, entries, lowerIndex);
 
             final String docPath = it.path;
             HtmlToIr.ImageResolver resolver = new HtmlToIr.ImageResolver() {
                 @Override
                 public ImageBlock resolve(String src, int attrW, int attrH, String alt) {
-                    return resolveImage(data, entries, lowerIndex, imageCache, resources, resourceBytes, docPath,
+                    return resolveImage(data, entries, lowerIndex, book.resources, resourceBytes, docPath,
                             src, attrW, attrH, alt);
                 }
             };
@@ -304,8 +286,39 @@ public final class EpubParser {
         if (book.sections.isEmpty()) {
             throw new EpubException("EMPTY", "EPUB 里没有可读的正文内容");
         }
-        book.resources.putAll(resources);
         return book;
+    }
+
+    /** manifest 只是资源清单；link 和 style 必须在当前 XHTML 内按出现顺序层叠。 */
+    private static void parseStyles(XmlLite.Node root, String dir, CssSheet css, byte[] data,
+                                    Map<String, Archives.Entry> entries, Map<String, String> lowerIndex) {
+        for (XmlLite.Node node : root.children) {
+            if (node.isText()) continue;
+            if (!"style".equals(node.local) && !"link".equals(node.local)) {
+                parseStyles(node, dir, css, data, entries, lowerIndex);
+                continue;
+            }
+            String type = lower(node.attr("type"));
+            if (!type.isEmpty() && !type.contains("css")) continue;
+            String media = lower(node.attr("media"));
+            if (media.contains("print") && !media.contains("screen") && !media.contains("all")) continue;
+            if ("style".equals(node.local)) {
+                css.parse(node.rawText());
+                continue;
+            }
+            String rel = " " + lower(node.attr("rel")).replaceAll("\\s+", " ") + " ";
+            if (!rel.contains(" stylesheet ") || rel.contains(" alternate ") || node.hasAttr("disabled")) continue;
+            String href = node.attr("href");
+            if (href == null) continue;
+            String path = stripFragment(href.trim());
+            int query = path.indexOf('?');
+            if (query >= 0) path = path.substring(0, query);
+            if (path.isEmpty() || path.contains(":") || path.startsWith("//")) continue;
+            Archives.Entry e = entryOf(entries, lowerIndex, resolvePath(dir, decodeHref(path)));
+            if (e == null) continue;
+            Archives.Extract ex = Archives.extractZipEntry(data, e, MAX_CSS_BYTES);
+            if (ex.ok && ex.data != null) css.parse(EncodingDetect.decodeText(ex.data));
+        }
     }
 
     // ---------- 加密 / 目录 ----------
@@ -378,7 +391,7 @@ public final class EpubParser {
     // ---------- 图片 ----------
 
     private static ImageBlock resolveImage(byte[] data, Map<String, Archives.Entry> entries,
-                                           Map<String, String> lowerIndex, Map<String, byte[]> imageCache,
+                                           Map<String, String> lowerIndex,
                                            Map<String, byte[]> resources, long[] resourceBytes,
                                            String docPath, String src, int attrW, int attrH, String alt) {
         if (src == null) return null;
@@ -393,15 +406,14 @@ public final class EpubParser {
         if (lowPath.endsWith(".svg") || lowPath.endsWith(".xhtml") || lowPath.endsWith(".html")) return null;
         Archives.Entry e = entryOf(entries, lowerIndex, path);
         if (e == null) return null;
-        byte[] bytes = imageCache.get(path);
+        path = normPath(e.name); // 大小写容错命中同一条目时也只计入一次
+        byte[] bytes = resources.get(path);
         if (bytes == null) {
-            Archives.Extract ex = Archives.extractZipEntry(data, e, MAX_IMAGE_BYTES);
+            long remaining = MAX_TOTAL_RESOURCE_BYTES - resourceBytes[0];
+            if (remaining <= 0 || e.size > remaining) return null;
+            Archives.Extract ex = Archives.extractZipEntry(data, e, Math.min(remaining, MAX_IMAGE_BYTES));
             if (!ex.ok || ex.data == null || ex.data.length == 0) return null;
             bytes = ex.data;
-            imageCache.put(path, bytes);
-        }
-        if (!resources.containsKey(path)) {
-            if (resourceBytes[0] + bytes.length > MAX_TOTAL_RESOURCE_BYTES) return null;
             resources.put(path, bytes);
             resourceBytes[0] += bytes.length;
         }

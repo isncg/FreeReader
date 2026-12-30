@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.LruCache;
 
+import java.lang.ref.WeakReference;
 import java.util.Map;
 
 /**
@@ -17,12 +18,15 @@ public final class ImageStore {
     private static final int MAX_DECODE_EDGE = 2048;
 
     private static LruCache<String, Bitmap> cache;
+    private static WeakReference<Map<String, byte[]>> owner = new WeakReference<>(null);
 
     private ImageStore() {
     }
 
-    private static synchronized LruCache<String, Bitmap> cache() {
-        if (cache == null) {
+    private static synchronized LruCache<String, Bitmap> cache(Map<String, byte[]> resources) {
+        // 同名路径只在同一本书内有效。换书时换整个 LRU，旧解码任务回写也不会污染新书。
+        if (cache == null || owner.get() != resources) {
+            owner = new WeakReference<>(resources);
             cache = new LruCache<String, Bitmap>(MAX_BYTES) {
                 @Override
                 protected int sizeOf(String key, Bitmap value) {
@@ -41,7 +45,7 @@ public final class ImageStore {
         // 目标宽度量化到 64px 一档，排版/字体改变时缓存命中率更高
         int bucket = ((target + 63) / 64) * 64;
         String key = ref + "@" + bucket;
-        LruCache<String, Bitmap> c = cache();
+        LruCache<String, Bitmap> c = cache(resources);
         Bitmap cached = c.get(key);
         if (cached != null && !cached.isRecycled()) return cached;
         try {

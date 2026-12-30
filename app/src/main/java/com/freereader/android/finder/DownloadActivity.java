@@ -276,9 +276,9 @@ public final class DownloadActivity extends Activity {
     private void confirmClear() {
         new AlertDialog.Builder(this)
                 .setTitle("清空下载记录")
-                .setMessage("只清除已结束（已加入书架/已放弃/失败/待确认）的记录，正在下载/暂停的保留。")
+                .setMessage("清除已入库、已放弃、失败和待确认的记录。待确认文件将丢弃；下载中、暂停和校验中的任务保留。")
                 .setPositiveButton("清空", (d, w) -> {
-                    DownloadStore.clearFinished(this);
+                    FinderActivity.clearFinished(this);
                     reload();
                 })
                 .setNegativeButton("取消", null)
@@ -418,6 +418,7 @@ public final class DownloadActivity extends Activity {
             boolean downloading = DownloadStore.ST_DOWNLOADING.equals(it.state);
             boolean paused = DownloadStore.ST_PAUSED.equals(it.state);
             boolean failed = DownloadStore.ST_FAILED.equals(it.state);
+            boolean canRetry = (failed || paused) && DownloadJobs.retry(it.id) != null;
             bar.setVisibility(downloading || paused ? View.VISIBLE : View.GONE);
             if (downloading || paused) {
                 if (it.total > 0) {
@@ -431,10 +432,10 @@ public final class DownloadActivity extends Activity {
             if (downloading) {
                 btnMain.setVisibility(View.VISIBLE);
                 btnMain.setText("暂停");
-            } else if (paused) {
+            } else if (paused && canRetry) {
                 btnMain.setVisibility(View.VISIBLE);
                 btnMain.setText("继续");
-            } else if (failed) {
+            } else if (failed && canRetry) {
                 btnMain.setVisibility(View.VISIBLE);
                 btnMain.setText("重试");
             } else {
@@ -465,8 +466,13 @@ public final class DownloadActivity extends Activity {
 
             String m = it.message == null ? "" : it.message.trim();
             if (DownloadStore.ST_CHECKED.equals(it.state) && m.isEmpty()) m = "下载完成，点此回到找书页确认加入书架";
-            if (paused && m.isEmpty()) m = "已暂停，点继续下载接着下";
-            if (DownloadStore.ST_FAILED.equals(it.state)) m = (m.isEmpty() ? "" : m + "\n") + "点此重试下载";
+            if ((failed || paused) && !canRetry) {
+                m = DownloadJobs.NO_RETRY + (m.isEmpty() ? "" : "\n" + m);
+            } else if (paused && m.isEmpty()) {
+                m = "已暂停，点继续下载接着下";
+            } else if (failed) {
+                m = (m.isEmpty() ? "" : m + "\n") + "点此重试下载";
+            }
             if (DownloadStore.ST_IMPORTED.equals(it.state) && it.bookId != null && !it.bookId.isEmpty()) {
                 if (!m.isEmpty()) m = m + "\n（点此打开阅读）";
             }

@@ -12,6 +12,8 @@ import java.util.concurrent.ThreadFactory;
  */
 final class DownloadJobs {
 
+    static final String NO_RETRY = "下载地址已失效，无法继续或重试，请重新找书下载。";
+
     private static final ExecutorService EXEC = Executors.newFixedThreadPool(2, new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
@@ -30,7 +32,7 @@ final class DownloadJobs {
 
         Retry(String url, String cookie, String title, String format) {
             this.url = url == null ? "" : url;
-            this.cookie = cookie;
+            this.cookie = Downloader.cookieFor(this.url, this.url, cookie);
             this.title = title == null ? "" : title;
             this.format = format == null ? "" : format;
         }

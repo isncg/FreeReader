@@ -22,6 +22,12 @@ public final class ExcerptPage {
 
     private static final String BREAKS = "。！？；!?;，,、）)」』】”\"'… ";
 
+    /** UTF-16 偏移落在代理对中间时，整个字符留给下一段。 */
+    public static int boundary(String text, int offset) {
+        return offset > 0 && offset < text.length()
+                && Character.isSurrogatePair(text.charAt(offset - 1), text.charAt(offset)) ? offset - 1 : offset;
+    }
+
     /** 把页面正文切成段落：每行独立，过长的行在标点/空格处切成 ≤ maxParaChars 的块。 */
     public static List<Para> split(String text, int maxParaChars) {
         List<Para> out = new ArrayList<>();
@@ -44,6 +50,7 @@ public final class ExcerptPage {
                     if (end < e) {
                         int cut = findBreak(text, pos, end);
                         if (cut > pos + max / 2) end = cut;
+                        else end = boundary(text, end);
                     }
                     int ce = end;
                     while (ce > pos && text.charAt(ce - 1) == ' ') ce--;

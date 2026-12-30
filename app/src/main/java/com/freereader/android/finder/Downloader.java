@@ -1,10 +1,13 @@
 package com.freereader.android.finder;
 
+import com.freereader.android.core.finder.CandidateLinks;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 
 /**
@@ -34,6 +37,72 @@ public final class Downloader {
     private Downloader() {
     }
 
+    private static int port(URI uri) {
+        if (uri.getPort() >= 0) return uri.getPort();
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
+    /** 只转交同源网盘的 Cookie。公开托管/镜像一律匿名，解析有歧义也不带凭证。 */
+    static boolean canSendCookie(String source, String target) {
+        if (source == null || target == null) return false;
+        try {
+            URI a = URI.create(source), b = URI.create(target);
+            String h = a.getHost();
+            if (h == null || !h.equalsIgnoreCase(b.getHost()) || a.getRawUserInfo() != null
+                    || b.getRawUserInfo() != null || port(a) != port(b)) return false;
+            String scheme = a.getScheme();
+            if (!("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                    || !scheme.equalsIgnoreCase(b.getScheme())) return false;
+            if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+            return !CandidateLinks.isPublicHost("https://" + h);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    static String cookieFor(String source, String target, String cookie) {
+        return cookie != null && !cookie.isEmpty() && canSendCookie(source, target) ? cookie : "";
+    }
+
+    /** 每跳重建请求，Range 保留；Cookie 首次跨源后永久丢弃，即便又跳回原站。 */
+    private static HttpURLConnection open(String url, String cookie, long offset, Listener listener) throws IOException {
+        URL current = new URL(url);
+        for (int hop = 0; hop <= 10; hop++) {
+            if (listener != null && listener.cancelled()) throw new CancelledException();
+            if (!"http".equalsIgnoreCase(current.getProtocol()) && !"https".equalsIgnoreCase(current.getProtocol())) {
+                throw new IOException("仅支持 HTTP(S) 下载");
+            }
+            cookie = cookieFor(url, current.toExternalForm(), cookie);
+            HttpURLConnection c = (HttpURLConnection) current.openConnection();
+            boolean keep = false;
+            try {
+                c.setConnectTimeout(Http.CONNECT_MS);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(false);
+                c.setRequestProperty("User-Agent", Http.UA);
+                c.setRequestProperty("Accept", "*/*");
+                c.setRequestProperty("Accept-Encoding", "identity");
+                if (!cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+                if (offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
+                int code = c.getResponseCode();
+                if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) {
+                    keep = true;
+                    return c;
+                }
+                String location = c.getHeaderField("Location");
+                if (location == null || location.trim().isEmpty()) throw new IOException("重定向缺少地址");
+                location = location.trim();
+                // 某些 URL 实现会把仅含查询串的 Location 解析到父目录，丢失签名对应的文件路径。
+                current = location.startsWith("?")
+                        ? new URL(current.getProtocol(), current.getHost(), current.getPort(), current.getPath() + location)
+                        : new URL(current, location);
+            } finally {
+                if (!keep) c.disconnect();
+            }
+        }
+        throw new IOException("重定向次数过多");
+    }
+
     public static long download(String url, File dest, long maxBytes, Listener l) throws IOException {
         return download(url, null, dest, maxBytes, l);
     }
@@ -51,15 +120,7 @@ public final class Downloader {
             boolean append = false;
             // 最多试两次：带 Range 续传失败（416/Content-Range 不符）就删掉旧片段从头下
             for (int attempt = 0; attempt < 2; attempt++) {
-                c = (HttpURLConnection) new URL(url).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(30000);
-                c.setInstanceFollowRedirects(true);
-                c.setRequestProperty("User-Agent", Http.UA);
-                c.setRequestProperty("Accept", "*/*");
-                c.setRequestProperty("Accept-Encoding", "identity");
-                if (cookieHeader != null && !cookieHeader.isEmpty()) c.setRequestProperty("Cookie", cookieHeader);
-                if (useRange && existing > 0) c.setRequestProperty("Range", "bytes=" + existing + "-");
+                c = open(url, cookieHeader, useRange ? existing : 0, l);
                 code = c.getResponseCode();
                 if (code == 416 && useRange) {
                     // 旧片段无法续传（可能文件已变/已下完）：删除片段从头下

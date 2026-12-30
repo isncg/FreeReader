@@ -1,6 +1,7 @@
 package com.freereader.android.store;
 
 import android.content.Context;
+import android.net.Uri;
 
 import com.freereader.android.core.format.epub.EpubParser;
 import com.freereader.android.core.ir.Book;
@@ -10,6 +11,9 @@ import com.freereader.android.diag.Log;
 import com.freereader.android.engine.PdfSource;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 
 /**
  * 书籍入库（唯一实现）：按扩展名/内容识别格式 → 解析校验 → sha1 去重 → 写私有目录 → 写 SQLite。
@@ -79,11 +83,31 @@ public final class BookImporter {
         return finishPdf(ctx, store, r, file, id, data.length, name);
     }
 
+    /** SAF 的流可能不可 seek；只暂存一份私有副本，校验后直接移动入库。 */
+    public static Result importPdfUri(Context ctx, LibraryStore store, Uri uri, String name) throws IOException {
+        File tmp = File.createTempFile("import-", ".pdf", ctx.getCacheDir());
+        try {
+            try (InputStream in = ctx.getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                if (in == null) throw new IOException("打不开文件");
+                BookFiles.copyLimited(in, out, BookFiles.MAX_PDF_BYTES);
+            }
+            return importPdfFile(ctx, store, tmp, name, null, true);
+        } finally {
+            tmp.delete();
+        }
+    }
+
     /**
      * 导入 PDF（文件版，流式拷贝，支持大文件 ≤ BookFiles.MAX_PDF_BYTES）：
      * 读头验 %PDF- → 流式算 sha1 去重 → 流式拷贝到私有目录 → PdfRenderer 验页数 → 记一条固定版式书；不把整份文件读进内存。
      */
     public static Result importPdfFile(Context ctx, LibraryStore store, File src, String name, String overrideTitle) {
+        return importPdfFile(ctx, store, src, name, overrideTitle, false);
+    }
+
+    private static Result importPdfFile(Context ctx, LibraryStore store, File src, String name, String overrideTitle,
+                                        boolean privateTemp) {
         Result r = new Result();
         r.format = "PDF";
         long srcLen = src == null ? 0 : src.length();
@@ -120,7 +144,13 @@ public final class BookImporter {
         }
         File file = pdfFile(ctx, id);
         try {
-            BookFiles.copyFileToPrivate(ctx, id, src, "pdf", BookFiles.MAX_PDF_BYTES);
+            if (privateTemp) {
+                File dir = file.getParentFile();
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("创建目录失败");
+                if (!file.exists() && !src.renameTo(file)) throw new IOException("保存文件失败");
+            } else {
+                BookFiles.copyFileToPrivate(ctx, id, src, "pdf", BookFiles.MAX_PDF_BYTES);
+            }
         } catch (java.io.IOException e) {
             r.message = e.getMessage() == null ? "保存失败" : e.getMessage();
             Log.line("import", "PDF 拷贝失败 name=" + name + " bytes=" + srcLen + " " + e.getMessage());

@@ -36,8 +36,7 @@ public final class TxtParser {
     }
 
     public static Book parseText(String raw, String defaultTitle) {
-        String text = TextNorm.normalize(raw);
-        String[] lines = text.split("\n", -1);
+        String[] lines = TextNorm.normalize(raw).split("\n", -1);
         String title = defaultTitle == null ? "" : defaultTitle.trim();
         String author = "";
 
@@ -59,13 +58,7 @@ public final class TxtParser {
             }
         }
 
-        StringBuilder joined = new StringBuilder(text.length());
-        for (int i = 0; i < lines.length; i++) {
-            if (i > 0) joined.append('\n');
-            joined.append(lines[i]);
-        }
-
-        List<ChapterSplit.Chapter> chapters = ChapterSplit.split(joined.toString());
+        List<ChapterSplit.Chapter> chapters = ChapterSplit.splitLines(lines);
         Book book = new Book();
         book.title = title;
         book.author = author;

@@ -40,9 +40,11 @@ public final class TestEpub {
             epub3();
             epub2();
             cssCascade();
+            documentStyles();
             malformedAndEntities();
             errors();
             imageDims();
+            sharedImageResource();
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -88,6 +90,7 @@ public final class TestEpub {
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
                     + "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n"
                     + "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>第一章</title>\n"
+                    + "<link rel='stylesheet' href='../css/style.css'/>\n"
                     + "<style>.local { color: #0000ff; }</style></head><body>\n"
                     + "<h1 id=\"top\">第一章 开始</h1>\n"
                     + "<p class=\"hi\">第一段<strong>加粗</strong>和<em>斜体</em>。</p>\n"
@@ -104,12 +107,12 @@ public final class TestEpub {
                     + "</body></html>";
 
     private static final String CH2 =
-            "<html><head><title>第二章</title></head><body>\n"
+            "<html><head><title>第二章</title><link rel='stylesheet' href='../css/style.css'/></head><body>\n"
                     + "<p>只有正文的一段话。</p>\n"
                     + "</body></html>";
 
     private static final String CH3 =
-            "<html><body>\n"
+            "<html><head><link rel='stylesheet' href='../css/style.css'/></head><body>\n"
                     + "<p id=\"idw\" class=\"hi\" style=\"color: #00ff00; font-weight: normal;\">内联覆盖</p>\n"
                     + "<p class=\"note\" style=\"text-indent: 4em\">重要缩进</p>\n"
                     + "<p lang=\"en\">The quick brown fox.</p>\n"
@@ -300,7 +303,7 @@ public final class TestEpub {
         eq(s2.title, "第二章 继续", "epub3: s2 title from nav");
         eq(s2.blocks.size(), 1, "epub3: s2 1 block");
         eq(s2.blocks.get(0).plainText(), "只有正文的一段话。", "epub3: s2 text");
-        near(s2.blocks.get(0).style.indentEm, 2f, 0.001, "epub3: s2 p indent from global css");
+        near(s2.blocks.get(0).style.indentEm, 2f, 0.001, "epub3: s2 p indent from linked css");
         near(s2.blocks.get(0).style.lineHeightMult, 1.5f, 0.001, "epub3: inherited line-height from body");
 
         // ---- 第 3 章：层叠 ----
@@ -405,6 +408,30 @@ public final class TestEpub {
         check(p2.style.color != 0xFF112233, "css: p2 not first-child");
         // ::before 规则被忽略不报错
         check(true, "css: pseudo-element ignored");
+    }
+
+    private static void documentStyles() throws Exception {
+        String opf = "<package><manifest>"
+                + "<item id='a' href='text/a.xhtml'/><item id='b' href='text/b.xhtml'/>"
+                + "<item id='last' href='last%20one.css' media-type='text/css'/>"
+                + "<item id='first' href='first.css' media-type='text/css'/></manifest>"
+                + "<spine><itemref idref='a'/><itemref idref='b'/></spine></package>";
+        String a = "<html><head><link rel='stylesheet' href='../first.css'/>"
+                + "<style>p { color:#222222; font-weight:normal; }</style>"
+                + "<link rel='StyleSheet' href='../last%20one.css#x'/></head>"
+                + "<body><p>正文</p><p class='note'>隐藏</p></body></html>";
+        String b = "<html><head><link rel='icon' href='../first.css'/>"
+                + "<link rel='stylesheet' media='print' href='../first.css'/></head>"
+                + "<body><p>正文</p><p class='note'>可见</p></body></html>";
+        Book book = EpubParser.parse(zipBytes("META-INF/container.xml", CONTAINER_EPUB3,
+                "OEBPS/content.opf", opf, "OEBPS/text/a.xhtml", a, "OEBPS/text/b.xhtml", b,
+                "OEBPS/first.css", ".note { display:none; } p { color:#111111; font-weight:bold; }",
+                "OEBPS/last one.css", "p { color:#333333; }"), "css");
+        Section first = book.sections.get(0);
+        eq(first.blocks.size(), 1, "linked CSS hides note in first document");
+        eq(first.blocks.get(0).style.weight, 400, "style overrides earlier link");
+        eq(first.blocks.get(0).style.color, 0xFF333333, "later link overrides style in XHTML order");
+        check(hasBlockText(book.sections.get(1), "可见"), "CSS must not hide another document's note");
     }
 
     private static void xmlLite() {
@@ -570,6 +597,17 @@ public final class TestEpub {
         } catch (EpubParser.EpubException e) {
             eq(e.code, "EMPTY", "errors: empty content code");
         }
+    }
+
+    private static void sharedImageResource() throws Exception {
+        String opf = "<package><manifest><item id='c' href='c.xhtml'/></manifest>"
+                + "<spine><itemref idref='c'/></spine></package>";
+        Book book = EpubParser.parse(zipBytes("content.opf", opf, "pic.png", pngHeader(30, 60),
+                "c.xhtml", "<html><body><img src='pic.png'/><img src='PIC.PNG'/></body></html>"), "images");
+        eq(book.resources.size(), 1, "same ZIP entry counts against image budget only once");
+        Section s = book.sections.get(0);
+        eq(s.blocks.size(), 2, "both image references render");
+        eq(((ImageBlock) s.blocks.get(1)).ref, "pic.png", "reuse canonical image resource");
     }
 
     private static void imageDims() {

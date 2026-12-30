@@ -599,7 +599,7 @@ public final class ShelfActivity extends Activity {
         if (resultCode != RESULT_OK || data == null) return;
         if (requestCode == REQ_PICK) {
             ArrayList<String> paths = data.getStringArrayListExtra(FilePickerActivity.EXTRA_PATHS);
-            Log.line("import", "收到选择 paths=" + (paths == null ? "null" : paths.toString()));
+            Log.line("import", "收到选择 count=" + (paths == null ? 0 : paths.size()));
             if (paths == null || paths.isEmpty()) return;
             Toast.makeText(this, "正在导入 " + paths.size() + " 个文件…", Toast.LENGTH_SHORT).show();
             worker.execute(() -> importPaths(paths));
@@ -631,7 +631,7 @@ public final class ShelfActivity extends Activity {
 
     private void importPaths(List<String> paths) {
         ImportOutcome out = new ImportOutcome();
-        Log.line("import", "开始导入 " + paths.size() + " 个: " + paths);
+        Log.line("import", "开始导入 " + paths.size() + " 个");
         for (String p : paths) {
             File f = new File(p);
             String name = f.getName();
@@ -686,7 +686,11 @@ public final class ShelfActivity extends Activity {
                     Log.line("import", "跳过不支持的类型 " + name);
                     continue;
                 }
-                importOne(BookFiles.readAll(this, uri), name, out);
+                if ("pdf".equals(ext) || (ext.isEmpty() && "application/pdf".equals(getContentResolver().getType(uri)))) {
+                    countImport(out, name, BookImporter.importPdfUri(this, store, uri, name));
+                } else {
+                    importOne(BookFiles.readAll(this, uri), name, out);
+                }
             } catch (Throwable t) {
                 out.fail++;
                 out.detail.append("失败：").append(name).append("（").append(t.getMessage()).append("）\n");

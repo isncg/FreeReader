@@ -129,23 +129,21 @@ public final class WebBrowser implements AgentSession.Browser {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String u = request.getUrl() == null ? "" : request.getUrl().toString();
                 if (u.startsWith("http://") || u.startsWith("https://")) {
-                    if (!autoNav) Log.line("finder", "页面跳转 host=" + hostOf(u) + " path=" + shortenLog(pathOf(u)));
+                    if (!autoNav) Log.line("finder", "页面跳转 host=" + hostOf(u));
                     // GitHub 等代码托管站的文件页/Raw/直链（用户点页面里的「Raw」「Download raw file」，或页内脚本换成的
                     // raw 链接）：raw.githubusercontent.com 本机不通，WebView 自己打开只会白屏/无反应 → 换成 jsDelivr 直链下载。
                     String direct = autoNav ? null
                             : com.freereader.android.core.finder.CandidateLinks.rawDownloadUrl(u);
                     if (direct != null && !direct.isEmpty() && dl != null && !autoNav) {
-                        String cookie = CookieManager.getInstance().getCookie(u);
                         String rawName = android.webkit.URLUtil.guessFileName(direct, null, null);
                         String name = com.freereader.android.core.finder.DownloadNames.cleanName(rawName, direct);
-                        Log.line("finder", "WebView 拦截代码托管文件链接 host=" + hostOf(u) + " → " + hostOf(direct)
-                                + " name=" + name);
-                        dl.onDownload(direct, cookie, name);
+                        Log.line("finder", "WebView 拦截代码托管文件链接 host=" + hostOf(u) + " → " + hostOf(direct));
+                        dl.onDownload(direct, null, name); // 公开直链，不从原站取 Cookie
                         return true;
                     }
                     return false;
                 }
-                Log.line("finder", "拦截非 http 跳转 scheme=" + schemeOf(u));
+                Log.line("finder", "拦截非 http 跳转");
                 return true; // 不交给外部 App（baiduyun:// 之类）
             }
 
@@ -154,7 +152,7 @@ public final class WebBrowser implements AgentSession.Browser {
                 synchronized (lock) {
                     loaded = false;
                 }
-                if (!autoNav) Log.line("finder", "页面开始 host=" + hostOf(url) + " path=" + shortenLog(pathOf(url)));
+                if (!autoNav) Log.line("finder", "页面开始 host=" + hostOf(url));
             }
 
             @Override
@@ -183,10 +181,7 @@ public final class WebBrowser implements AgentSession.Browser {
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(android.webkit.ConsoleMessage msg) {
-                if (msg != null && msg.message() != null && msg.message().startsWith("fr-")) {
-                    Log.line("finder", "页面脚本 " + msg.message());
-                }
-                return false;
+                return true; // 页面的控制台输出可能含正文、分享码或用户输入，不转入日志。
             }
 
             @Override
@@ -203,21 +198,20 @@ public final class WebBrowser implements AgentSession.Browser {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition,
                                         String mimetype, long contentLength) {
-                String cookie = url == null ? null : CookieManager.getInstance().getCookie(url);
+                if (dl == null || url == null || url.isEmpty()) return;
                 String rawName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimetype);
                 // 百度网盘等会给 `%E4%B8%89...txt;filename*=UTF-8''%E4%B8%89...txt` 这样的脏名 → 解出真正的文件名
                 String name = com.freereader.android.core.finder.DownloadNames.cleanName(rawName, url);
-                if (!name.equals(rawName)) {
-                    Log.line("finder", "捕获文件名清洗 raw=" + rawName + " → " + name);
-                }
-                Log.line("finder", "WebView 捕获下载 host=" + hostOf(url) + " name=" + name + " mime=" + mimetype);
+                Log.line("finder", "WebView 捕获下载 host=" + hostOf(url) + " bytes=" + contentLength);
                 // GitHub 的 raw 链接（github.com/.../raw/... 或 raw.githubusercontent.com）本机不通 → 换成 jsDelivr 直链
                 String direct = com.freereader.android.core.finder.CandidateLinks.directDownloadUrl(url);
                 if (direct != null && !direct.isEmpty() && !direct.equals(url)) {
                     Log.line("finder", "下载链接换 jsDelivr 直链 host=" + hostOf(url) + " → " + hostOf(direct));
-                    url = direct;
                 }
-                if (dl != null) dl.onDownload(url, cookie, name);
+                String target = direct == null || direct.isEmpty() ? url : direct;
+                String cookie = Downloader.canSendCookie(url, target)
+                        ? CookieManager.getInstance().getCookie(target) : null;
+                dl.onDownload(target, cookie, name);
             }
         });
     }
@@ -424,7 +418,7 @@ public final class WebBrowser implements AgentSession.Browser {
                 String startText = Json.firstString(bo, "text");
                 pendingSearchFileUri = Uri.fromFile(imgFile);
                 String injected = evalJs(buildInjectJs(b64));
-                Log.line("finder", "以图搜图 注入 host=" + hostOf(engine) + " result=" + shortenLog(injected));
+                Log.line("finder", "以图搜图 注入 host=" + hostOf(engine) + " ok=" + (injected != null && injected.startsWith("set")));
                 if (injected == null || !injected.startsWith("set")) {
                     lastErr = hostOf(engine) + " 注入图片失败：" + injected;
                     continue;
@@ -489,11 +483,6 @@ public final class WebBrowser implements AgentSession.Browser {
                 + "dz.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));}catch(e){}"
                 + "return 'set:'+(el.id||el.name||el.className||'file');"
                 + "}catch(e){return 'error:'+String(e);}})()";
-    }
-
-    private static String shortenLog(String s) {
-        if (s == null) return "null";
-        return s.length() <= 120 ? s : s.substring(0, 120) + "…";
     }
 
     // ---------- 快照 ----------
@@ -567,10 +556,10 @@ public final class WebBrowser implements AgentSession.Browser {
             view.evaluateJavascript(com.freereader.android.core.finder.WebHooks.GITHUB_DL_HOOK_JS,
                     value -> {
                         if (value != null && value.contains("skip")) return; // 已装过，不重复刷日志
-                        Log.line("finder", "GitHub 下载钩子注入 host=" + hostOf(url) + " result=" + value);
+                        Log.line("finder", "GitHub 下载钩子注入 host=" + hostOf(url));
                     });
         } catch (Throwable t) {
-            Log.line("finder", "GitHub 下载钩子注入失败 " + t);
+            Log.line("finder", "GitHub 下载钩子注入失败");
         }
     }
 
@@ -585,21 +574,11 @@ public final class WebBrowser implements AgentSession.Browser {
             main.post(new Runnable() {
                 @Override
                 public void run() {
-                    String cookie = rawUrl == null ? null : CookieManager.getInstance().getCookie(rawUrl);
                     String rawName = android.webkit.URLUtil.guessFileName(converted, null, null);
                     String name = com.freereader.android.core.finder.DownloadNames.cleanName(rawName, converted);
-                    dl.onDownload(converted, cookie, name);
+                    dl.onDownload(converted, null, name); // JS 桥只允许匿名下载
                 }
             });
-        }
-    }
-
-    private static String pathOf(String url) {
-        try {
-            String p = new java.net.URI(url).getRawPath();
-            return p == null ? "" : p;
-        } catch (Throwable t) {
-            return "";
         }
     }
 
@@ -708,8 +687,4 @@ public final class WebBrowser implements AgentSession.Browser {
         }
     }
 
-    static String schemeOf(String url) {
-        int i = url == null ? -1 : url.indexOf(':');
-        return i <= 0 ? "(none)" : url.substring(0, i);
-    }
 }

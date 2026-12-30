@@ -142,6 +142,7 @@ public final class ExcerptParts {
                     }
                 }
                 if (cut > pos) end = cut;
+                else end = ExcerptPage.boundary(text, end);
             }
             out.add(text.substring(pos, end));
             pos = end;

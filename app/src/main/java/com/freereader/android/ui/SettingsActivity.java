@@ -286,8 +286,7 @@ public final class SettingsActivity extends Activity {
         aiStatus.setText("模型：" + prefs.aiModel() + " @ " + prefs.aiEndpoint()
                 + (prefs.aiKey().isEmpty() ? "（未配 key）" : ""));
         toast("已保存");
-        Log.line("settings", "模型配置已更新 endpoint=" + prefs.aiEndpoint() + " model=" + prefs.aiModel()
-                + " keyLen=" + prefs.aiKey().length());
+        Log.line("settings", "模型配置已更新");
     }
 
     private void testAi() {
@@ -303,7 +302,7 @@ public final class SettingsActivity extends Activity {
                     ? "连接成功：" + AgentSession.shorten(r.content, 40)
                     + "（" + r.promptTokens + "+" + r.completionTokens + " tokens）"
                     : "连接失败：" + r.error;
-            Log.line("settings", "模型测试 " + msg);
+            Log.line("settings", "模型测试 ok=" + r.ok);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 aiStatus.setText(msg);

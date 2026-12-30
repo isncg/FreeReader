@@ -42,6 +42,7 @@ import com.freereader.android.core.pdf.PdfLinkIndex;
 import com.freereader.android.core.pdf.PdfScroll;
 import com.freereader.android.core.pdf.PdfStrips;
 import com.freereader.android.core.pdf.PdfView;
+import com.freereader.android.core.shelf.ProgressIo;
 import com.freereader.android.core.text.TxtParser;
 import com.freereader.android.core.tts.TtsController;
 import com.freereader.android.diag.Log;
@@ -87,6 +88,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     private TextView tvProgress;
 
     private LibraryStore store;
+    private ProgressIo progressIo;
     private Prefs prefs;
     private String bookId;
     private Typography typo;
@@ -101,9 +103,11 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     private TextEngine engine;
     private PageList pages;
     private Section curSection;
-    private int epoch = 0;
+    private volatile int epoch = 0;
     private int viewW = 0;
     private int viewH = 0;
+    /** 排版中的目标；sectionIndex、pages、pageIndex 始终一起指向已显示的节。 */
+    private int pendingSection = -1;
     private int pendingAnchor = 0;
     private boolean barsVisible = false;
     private Runnable saveTask;
@@ -152,6 +156,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new LibraryStore(this);
+        progressIo = new ProgressIo(store::close);
         prefs = new Prefs(this);
         worker = Executors.newSingleThreadExecutor();
         typo = Typography.from(prefs, getResources().getDisplayMetrics());
@@ -170,7 +175,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     @Override
     protected void onResume() {
         super.onResume();
-        TtsService.addListener(ttsListener);
+        TtsService.addListener(bookId, ttsListener);
         ttsListenerOn = true;
         syncTtsUi();
     }
@@ -197,13 +202,32 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
             TtsService.pauseReading(this);
             Log.line("tts", "返回书架，暂停朗读");
         }
-        if (saveTask != null) main.removeCallbacks(saveTask);
-        worker.shutdownNow();
+        if (saveTask != null) saveProgressNow();
+        readerView.setListener(null);
+        ++epoch;
+        cancelFixedRender();
+        exitScrollMode();
+        if (pdfBitmap != null) {
+            readerView.setPdfBitmap(null);
+            pdfBitmap.recycle();
+            pdfBitmap = null;
+        }
+        // PdfSource 归 worker 所有：即使还在 open 或 render，也在其后关闭，不在主线程等锁。
+        worker.execute(this::closePdf);
+        worker.shutdown();
+        progressIo.close();
+    }
+
+    private void closePdf() {
         if (pdf != null) {
             pdf.close();
             pdf = null;
         }
-        store.close();
+    }
+
+    /** 所有 worker 提交和 shutdown 都在主线程；先挡住迟到的 UI 回调。 */
+    private boolean inactive() {
+        return isFinishing() || isDestroyed() || worker.isShutdown();
     }
 
     private int dp(float v) {
@@ -258,6 +282,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         bottomBar.setVisibility(View.GONE);
         TextView prevCh = barButton("上一章");
         prevCh.setOnClickListener(v -> {
+            if (pendingSection >= 0) return;
             navDir = -1;
             if (book != null && sectionIndex > 0) requestRelayout(sectionIndex - 1, Integer.MAX_VALUE);
         });
@@ -270,6 +295,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         bottomBar.addView(tvProgress, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView nextCh = barButton("下一章");
         nextCh.setOnClickListener(v -> {
+            if (pendingSection >= 0) return;
             navDir = 1;
             if (book != null && sectionIndex + 1 < book.sections.size()) requestRelayout(sectionIndex + 1, 0);
         });
@@ -401,17 +427,31 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     private void loadBook() {
         final String id = bookId;
-        worker.execute(() -> {
+        progressIo.execute(() -> {
             try {
                 LibraryStore.BookRecord rec = store.getBook(id);
                 if (rec == null) throw new IOException("书不存在");
                 LibraryStore.Progress pr = store.getProgress(id);
+                main.post(() -> {
+                    if (!inactive()) loadContent(rec, pr);
+                });
+            } catch (Throwable t) {
+                reportOpenFailure(t);
+            }
+        });
+    }
+
+    private void loadContent(LibraryStore.BookRecord rec, LibraryStore.Progress pr) {
+        worker.execute(() -> {
+            if (worker.isShutdown()) return;
+            try {
                 // PDF（固定版式）：只用系统 PdfRenderer 打开文件读页数，不把整份文件读进内存
                 if ("PDF".equals(rec.format == null ? "" : rec.format.toUpperCase(Locale.ROOT))) {
                     long t0 = SystemClock.uptimeMillis();
                     File pdfFile = new File(rec.path);
-                    PdfSource src = PdfSource.open(pdfFile);
-                    Book pb = PdfBook.model(rec.title, rec.author, src.pageCount());
+                    pdf = PdfSource.open(pdfFile);
+                    if (worker.isShutdown()) return;
+                    Book pb = PdfBook.model(rec.title, rec.author, pdf.pageCount());
                     long openMs = SystemClock.uptimeMillis() - t0;
                     // 链接注释（PdfRenderer 没有链接 API，自己解析）：大书可能要几百 ms，在 worker 里做
                     long t1 = SystemClock.uptimeMillis();
@@ -426,7 +466,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                             + " openMs=" + openMs + " links=" + links.totalLinks() + "(" + links.linkedPages()
                             + "页) linkMs=" + linkMs + (pr != null ? " resume=" + fsi : " 新书"));
                     main.post(() -> {
-                        pdf = src;
+                        if (inactive()) return;
                         pdfLinks = links;
                         onBookLoaded(rec, pb, fsi, 0);
                     });
@@ -449,18 +489,24 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                         + (pr != null ? " resume=" + fsi + ":" + foff : " 新书"));
                 main.post(() -> onBookLoaded(rec, b, fsi, foff));
             } catch (Throwable t) {
-                Log.line("reader", "打开失败 " + Log.stack(t));
-                final String msg = t.getMessage() == null ? t.toString() : t.getMessage();
-                main.post(() -> {
-                    // 解析失败显示错误页（不崩溃、不自动退出，按返回回书架）
-                    readerView.setMessage("无法打开这本书\n" + msg);
-                    Toast.makeText(this, "打开失败：" + msg, Toast.LENGTH_LONG).show();
-                });
+                closePdf();
+                reportOpenFailure(t);
             }
         });
     }
 
+    private void reportOpenFailure(Throwable t) {
+        Log.line("reader", "打开失败 " + Log.stack(t));
+        final String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+        main.post(() -> {
+            if (inactive()) return;
+            readerView.setMessage("无法打开这本书\n" + msg);
+            Toast.makeText(this, "打开失败：" + msg, Toast.LENGTH_LONG).show();
+        });
+    }
+
     private void onBookLoaded(LibraryStore.BookRecord rec, Book b, int si, int off) {
+        if (inactive()) return;
         book = b;
         bookTitle = rec.title;
         boolean fixed = b.isFixedLayout();
@@ -523,12 +569,13 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         viewW = w;
         viewH = h;
         if (book != null && totalChars > 0) {
-            requestRelayout(sectionIndex, currentAnchor());
+            if (pendingSection >= 0) requestRelayout(pendingSection, pendingAnchor);
+            else requestRelayout(sectionIndex, currentAnchor());
         }
     }
 
     private void requestRelayout(int secIdx, int anchorOffset) {
-        if (book == null) return;
+        if (inactive() || book == null) return;
         if (book.isFixedLayout()) {
             // 固定版式（PDF）：一页一节，按页渲染（不依赖版心/字号）
             showFixedPage(secIdx);
@@ -545,20 +592,21 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         }
         final Typography t = typo;
         final Theme th = theme;
-        final int myEpoch = ++epoch;
         final Section sec = book.sections.get(secIdx);
         final float cw = PagePainter.contentWidth(viewW, t);
         final float ch = PagePainter.contentHeight(viewH, t);
         if (cw < 40 || ch < 40) return;
+        final int myEpoch = ++epoch;
         final int anchor = Math.max(0, anchorOffset);
         final int effSec = secIdx;
-        sectionIndex = effSec;
+        pendingSection = effSec;
         pendingAnchor = anchor;
         Log.line("layout", "请求 sec=" + secIdx + " anchor=" + anchor + " cw=" + (int) cw + " ch=" + (int) ch
                 + " font=" + t.fontName() + " " + t.fontSizeSp + "sp line=" + t.lineSpacing
                 + " indent=" + t.indentEm + " marginH=" + t.marginHdp + " marginV=" + t.marginVdp
                 + " align=" + t.alignName() + " theme=" + t.themeName() + " paraGap=" + t.paragraphSpacingEm);
         worker.execute(() -> {
+            if (myEpoch != epoch) return;
             try {
                 long t0 = SystemClock.uptimeMillis();
                 TextEngine eng = new TextEngine(this, sec, t, th, cw, book != null ? book.resources : null);
@@ -566,7 +614,9 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 int pi = pl.size() == 0 ? 0 : pl.findPage(anchor);
                 long ms = SystemClock.uptimeMillis() - t0;
                 main.post(() -> {
-                    if (myEpoch != epoch) return;
+                    if (myEpoch != epoch || inactive()) return;
+                    pendingSection = -1;
+                    sectionIndex = effSec;
                     engine = eng;
                     pages = pl;
                     curSection = sec;
@@ -580,7 +630,11 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 });
             } catch (Throwable ex) {
                 Log.line("layout", "失败 " + Log.stack(ex));
-                main.post(() -> Toast.makeText(this, "排版失败：" + ex, Toast.LENGTH_LONG).show());
+                main.post(() -> {
+                    if (myEpoch != epoch || inactive()) return;
+                    pendingSection = -1;
+                    Toast.makeText(this, "排版失败：" + ex, Toast.LENGTH_LONG).show();
+                });
             }
         });
     }
@@ -604,7 +658,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     /** 显示固定版式的某一页（一页一节）：重置为适页/适宽并异步渲染。 */
     private void showFixedPage(int req) {
-        if (book == null || pdf == null) return;
+        if (inactive() || book == null || pdf == null) return;
         int n = book.sections.size();
         int p = Math.max(0, Math.min(req, n - 1));
         sectionIndex = p;
@@ -623,10 +677,12 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         updateFooter();
         scheduleSave();
         if (isLandscape()) {
+            cancelFixedRender(); // 横屏布局还在准备时，竖屏位图和合并的手势也不得再上屏
             // 横屏：上下连续滚动（按适宽），不做左右翻页
             if (scrollLayout != null) {
                 stopFling();
                 if (scrollW != viewW || scrollH != viewH) {
+                    ++scrollSeq;
                     scrollW = viewW;
                     scrollH = viewH;
                     scrollLayout.layout(viewW, viewH, pdfGapPx());
@@ -662,7 +718,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     /** 进入横屏连续滚动：worker 取齐各页尺寸（只读宽高）→ 主线程建布局、上屏、渲染可见页。 */
     private void enterScrollMode(int startPage) {
-        if (book == null || pdf == null || viewW <= 0 || viewH <= 0) return;
+        if (inactive() || book == null || pdf == null || !isLandscape()) return;
         final int n = book.sections.size();
         final int page = Math.max(0, Math.min(startPage, n - 1));
         final int seq = ++scrollSeq;
@@ -683,7 +739,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 final PdfScroll sl = new PdfScroll(cw, ch);
                 if (page != 0) sl.setPageSize(page, szp[0], szp[1]);
                 main.post(() -> {
-                    if (seq != scrollSeq || isFinishing() || isDestroyed() || book == null || !book.isFixedLayout()) return;
+                    if (seq != scrollSeq || inactive() || book == null || !book.isFixedLayout()) return;
                     if (!isLandscape()) return;
                     sl.layout(viewW, viewH, pdfGapPx());
                     sl.scrollToPage(page);
@@ -693,6 +749,10 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                     clearScrollStrips();
                     readerView.setStyle(typo, theme);
                     readerView.setScrollMode(sl, scrollStrips);
+                    if (pdfBitmap != null) {
+                        pdfBitmap.recycle();
+                        pdfBitmap = null;
+                    }
                     readerView.setScrollY(sl.scroll());
                     sectionIndex = Math.max(0, Math.min(page, book.sections.size() - 1));
                     updateFooter();
@@ -705,7 +765,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 Log.line("pdf", "横屏滚动准备失败 " + Log.stack(e));
                 final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
                 main.post(() -> {
-                    if (seq == scrollSeq && !isFinishing() && !isDestroyed()) {
+                    if (seq == scrollSeq && !inactive()) {
                         Toast.makeText(this, "PDF 进入连续滚动失败：" + msg, Toast.LENGTH_LONG).show();
                     }
                 });
@@ -755,7 +815,8 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     private void renderVisibleStrips(boolean prefetch) {
         final PdfScroll sl = scrollLayout;
-        if (sl == null || pdf == null || book == null) return;
+        if (inactive() || sl == null || pdf == null || book == null) return;
+        final int seq = scrollSeq;
         final float stripH = sl.viewHeight();
         if (stripH <= 0f) return;
         if (scrollPending.size() > 12) return; // 滚动太快：等队列消化，别无限排队
@@ -780,24 +841,21 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 final float offsetY = strip * stripH;
                 final int w = viewW;
                 worker.execute(() -> {
-                    if (scrollLayout != sl) {
-                        main.post(() -> scrollPending.remove(key));
-                        return;
-                    }
+                    if (seq != scrollSeq) return;
                     try {
                         int[] sz = pdf.pageSize(page);
                         if (Math.abs(sz[0] - expW) > 0.01f || Math.abs(sz[1] - expH) > 0.01f) {
                             // 这页尺寸和首页假设不同：交给主线程改布局，再按新布局重排横带（罕见：混排尺寸的 PDF）
                             main.post(() -> {
+                                if (seq != scrollSeq || inactive()) return;
                                 scrollPending.remove(key);
-                                if (scrollLayout != sl || isFinishing() || isDestroyed()) return;
                                 if (sl.setPageSize(page, sz[0], sz[1])) {
                                     Log.line("pdf", "横屏滚动：第 " + (page + 1) + " 页尺寸 " + sz[0] + "x" + sz[1]
                                             + " 与首页不同，已修正布局");
                                     clearStripsForPage(page);
                                     readerView.setScrollY(sl.scroll());
-                                    renderVisibleStrips(false);
                                 }
+                                renderVisibleStrips(false);
                             });
                             return;
                         }
@@ -807,21 +865,23 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                         // 日志在 worker 线程写（MediaStore 写文件在 UI 线程会卡滚动）
                         Log.line("pdf", "滚动横带 page=" + (page + 1) + " strip=" + strip + " h=" + bh + " ms=" + ms);
                         main.post(() -> {
-                            scrollPending.remove(key);
-                            if (scrollLayout != sl || isFinishing() || isDestroyed()) {
+                            if (seq != scrollSeq || inactive()) {
                                 bmp.recycle();
                                 return;
                             }
+                            scrollPending.remove(key);
                             Bitmap old = scrollStrips.put(key, bmp);
                             if (old != null && old != bmp && !old.isRecycled()) old.recycle();
                             readerView.invalidate();
                             // 队列消化后补渲染：快滚时跳过的请求在这里接上，保证停下来后屏幕最终填满
                             // （不带预取，否则会一页接一页把整本书都渲染下去）
-                            if (!isFinishing() && !isDestroyed()) renderVisibleStrips(false);
+                            renderVisibleStrips(false);
                         });
                     } catch (Throwable e) {
                         Log.line("pdf", "滚动横带渲染失败 page=" + (page + 1) + " strip=" + strip + " " + Log.stack(e));
-                        main.post(() -> scrollPending.remove(key));
+                        main.post(() -> {
+                            if (seq == scrollSeq && !inactive()) scrollPending.remove(key);
+                        });
                     }
                 });
             }
@@ -898,7 +958,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     private void openPdfLink(PdfLink l) {
         if (l.isExternal()) {
-            Log.line("pdf", "点击链接 uri=" + l.uri);
+            Log.line("pdf", "点击外部链接");
             String low = l.uri.toLowerCase(Locale.ROOT);
             if (low.startsWith("http://") || low.startsWith("https://")) {
                 try {
@@ -944,13 +1004,14 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     private void stopFling() {
         flinging = false;
+        readerView.removeCallbacks(flingTick);
         if (scroller != null) scroller.forceFinished(true);
     }
 
     private final Runnable flingTick = new Runnable() {
         @Override
         public void run() {
-            if (!flinging || scroller == null || scrollLayout == null) return;
+            if (inactive() || !flinging || scroller == null || scrollLayout == null) return;
             if (scroller.computeScrollOffset()) {
                 scrollLayout.setScroll(scroller.getCurrY());
                 readerView.setScrollY(scrollLayout.scroll());
@@ -963,12 +1024,20 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         }
     };
 
+    private void cancelFixedRender() {
+        ++pdfRenderSeq;
+        pdfInFlight = false;
+        pdfPendingView = false;
+        pdfView = null;
+    }
+
     /**
      * 渲染当前 PDF 页（后台线程出位图、主线程上屏）。keepView=true 时沿用当前缩放/平移（捏合、拖动），
      * 否则按适页/适宽重新适配。多次请求只认最后一次（pdfRenderSeq），旧的直接丢弃。
      */
     private void renderFixedPage(boolean keepView) {
-        if (book == null || pdf == null || viewW <= 0 || viewH <= 0) return;
+        if (inactive() || isLandscape() || scrollLayout != null || book == null || pdf == null
+                || viewW <= 0 || viewH <= 0) return;
         if (keepView && pdfInFlight) {
             pdfPendingView = true;
             return;
@@ -1001,11 +1070,11 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                         + " fit=" + (fitMode == PdfView.FIT_WIDTH ? "width" : "page") + " ms=" + ms);
                 final PdfView fv = v;
                 main.post(() -> {
-                    pdfInFlight = false;
-                    if (seq != pdfRenderSeq || isFinishing() || isDestroyed() || sectionIndex != page) {
+                    if (seq != pdfRenderSeq || inactive() || isLandscape() || sectionIndex != page) {
                         bmp.recycle();
                         return;
                     }
+                    pdfInFlight = false;
                     Bitmap old = pdfBitmap;
                     pdfBitmap = bmp;
                     pdfView = fv;
@@ -1020,11 +1089,10 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 Log.line("pdf", "渲染失败 page=" + (page + 1) + " " + Log.stack(e));
                 final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
                 main.post(() -> {
+                    if (seq != pdfRenderSeq || inactive() || isLandscape()) return;
                     pdfInFlight = false;
                     pdfPendingView = false;
-                    if (seq == pdfRenderSeq && !isFinishing() && !isDestroyed()) {
-                        readerView.setPdfMessage("PDF 第 " + (page + 1) + " 页渲染失败\n" + msg);
-                    }
+                    readerView.setPdfMessage("PDF 第 " + (page + 1) + " 页渲染失败\n" + msg);
                 });
             }
         });
@@ -1176,7 +1244,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     @Override
     public void onTapNext() {
-        if (pages == null || book == null) return;
+        if (inactive() || pendingSection >= 0 || pages == null || book == null) return;
         if (pageIndex + 1 < pages.size()) {
             pageIndex++;
             readerView.setPage(pageIndex);
@@ -1192,7 +1260,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     @Override
     public void onTapPrev() {
-        if (pages == null || book == null) return;
+        if (inactive() || pendingSection >= 0 || pages == null || book == null) return;
         if (pageIndex > 0) {
             pageIndex--;
             readerView.setPage(pageIndex);
@@ -1216,12 +1284,16 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     // ---------- 进度 ----------
 
     private void scheduleSave() {
+        if (inactive()) return;
         if (saveTask != null) main.removeCallbacks(saveTask);
         saveTask = this::saveProgressNow;
         main.postDelayed(saveTask, 500);
     }
 
     private void saveProgressNow() {
+        if (saveTask != null) main.removeCallbacks(saveTask);
+        saveTask = null;
+        if (worker.isShutdown()) return;
         if (book == null || pages == null || pages.pages.isEmpty() || bookId == null) return;
         int pi = Math.max(0, Math.min(pageIndex, pages.size() - 1));
         int si = sectionIndex;
@@ -1238,9 +1310,11 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         final float pct = book.isFixedLayout()
                 ? PdfBook.percent(siF, book.sections.size())
                 : (book.charsBefore(siF) + anchorF) * 100f / Math.max(1, totalChars);
-        worker.execute(() -> {
+        final LibraryStore st = store;
+        final String id = bookId;
+        progressIo.execute(() -> {
             try {
-                store.saveProgress(bookId, siF, anchorF, pct);
+                st.saveProgress(id, siF, anchorF, pct);
             } catch (Throwable t) {
                 Log.line("progress", "保存失败 " + Log.stack(t));
             }
@@ -1338,9 +1412,10 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     private void onTtsSentenceUi(int sec, int start, int end) {
         if (book == null) return;
-        if (sec != sectionIndex) {
+        if (sec == pendingSection) return; // 排版完成时同步最新句，不反复重排
+        if (sec != sectionIndex || pendingSection >= 0) {
             navDir = 1;
-            requestRelayout(sec, 0);
+            requestRelayout(sec, start);
             return;
         }
         if (pages == null || pages.pages.isEmpty()) return;
@@ -1428,10 +1503,11 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     }
 
     private void applySettingsNow() {
-        int anchor = currentAnchor();
+        int target = pendingSection >= 0 ? pendingSection : sectionIndex;
+        int anchor = pendingSection >= 0 ? pendingAnchor : currentAnchor();
         TtsService.Snapshot ttsSn = TtsService.snapshot();
         if (ttsSn != null && bookId != null && bookId.equals(ttsSn.bookId) && TtsService.isActiveFor(bookId)
-                && ttsSn.sectionIndex == sectionIndex) {
+                && ttsSn.sectionIndex == target) {
             // 朗读中改排版：锚点用朗读句位置（朗读进度不受翻页/重排影响）
             anchor = ttsSn.sentenceStart;
         }
@@ -1456,7 +1532,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 + " indent=" + typo.indentEm + " paraGap=" + typo.paragraphSpacingEm
                 + " marginH=" + typo.marginHdp + " marginV=" + typo.marginVdp
                 + " align=" + typo.alignName() + " theme=" + typo.themeName() + " anchor=" + anchor);
-        requestRelayout(sectionIndex, anchor);
+        requestRelayout(target, anchor);
     }
 
     private void showSettings() {

@@ -59,6 +59,7 @@ public final class DownloadStore {
                 if (file.exists()) {
                     String s = new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
                     JSONArray arr = new JSONArray(s);
+                    boolean interrupted = false;
                     for (int i = 0; i < arr.length() && ITEMS.size() < MAX_ITEMS; i++) {
                         JSONObject o = arr.optJSONObject(i);
                         if (o == null) continue;
@@ -74,15 +75,16 @@ public final class DownloadStore {
                         it.total = o.optLong("total", 0);
                         it.startedAt = o.optLong("startedAt", 0);
                         it.updatedAt = o.optLong("updatedAt", 0);
-                        // 上次进程被杀时还在下载/校验/暂停中的记录标为中断（暂停的 .part 还在但下载地址不落盘，无法续传）
+                        // 待选 ZIP、待入库数据和下载凭证都只在进程内；旧 .part 也会在下方清理。
                         if (ST_DOWNLOADING.equals(it.state) || ST_VERIFYING.equals(it.state)
-                                || ST_PAUSED.equals(it.state)) {
-                            String prev = it.state;
+                                || ST_PAUSED.equals(it.state) || ST_CHECKED.equals(it.state)) {
+                            interrupted = true;
+                            it.message = ST_CHECKED.equals(it.state) ? "上次未入库的文件已失效" : "上次下载中断";
                             it.state = ST_FAILED;
-                            it.message = ST_PAUSED.equals(prev) ? "上次暂停的下载已中断" : "上次下载中断";
                         }
                         ITEMS.add(it);
                     }
+                    if (interrupted) saveLocked();
                 }
             } catch (Throwable ignored) {
                 // 记录文件损坏就当空列表
@@ -213,15 +215,19 @@ public final class DownloadStore {
         }
     }
 
-    /** 清空已结束的记录（下载中/暂停/校验中的保留）。 */
-    public static void clearFinished(Context c) {
+    /** 原子移除已结束的记录，返回实际移除项供调用方释放对应的进程内数据。 */
+    static List<Item> clearFinished(Context c) {
         init(c);
         synchronized (LOCK) {
+            List<Item> removed = new ArrayList<>();
             for (int i = ITEMS.size() - 1; i >= 0; i--) {
                 String st = ITEMS.get(i).state;
-                if (!ST_DOWNLOADING.equals(st) && !ST_PAUSED.equals(st) && !ST_VERIFYING.equals(st)) ITEMS.remove(i);
+                if (!ST_DOWNLOADING.equals(st) && !ST_PAUSED.equals(st) && !ST_VERIFYING.equals(st)) {
+                    removed.add(ITEMS.remove(i));
+                }
             }
             saveLocked();
+            return removed;
         }
     }
 

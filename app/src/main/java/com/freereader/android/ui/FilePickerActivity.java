@@ -357,7 +357,7 @@ public final class FilePickerActivity extends Activity {
         }
         Collections.sort(dirs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
         Collections.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
-        Log.line("picker", "进入 " + dir.getAbsolutePath() + " 目录=" + dirs.size() + " 可导入文件=" + files.size()
+        Log.line("picker", "目录=" + dirs.size() + " 可导入文件=" + files.size()
                 + " 全部子项=" + (kids == null ? -1 : kids.length));
         rows.addAll(dirs);
         rows.addAll(files);
@@ -423,7 +423,7 @@ public final class FilePickerActivity extends Activity {
     private void finishWithSelection() {
         if (selected.isEmpty()) return;
         ArrayList<String> out = new ArrayList<>(selected);
-        Log.line("picker", "选择 " + out.size() + " 个文件: " + out);
+        Log.line("picker", "选择 " + out.size() + " 个文件");
         Intent i = new Intent();
         i.putStringArrayListExtra(EXTRA_PATHS, out);
         setResult(RESULT_OK, i);

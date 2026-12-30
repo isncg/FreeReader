@@ -11,7 +11,7 @@ import java.util.Locale;
 
 /**
  * 书籍导出/分享的公共逻辑：文件名清洗、MIME 推断、导出到公共目录「下载/FreeReader/导出/」。
- * 导出走 diag/Downloads（API 29+ 写 MediaStore.Downloads，不需要存储权限；同名覆盖）。
+ * 导出走 diag/Downloads（API 29+ 写 MediaStore.Downloads，不需要存储权限；同名不同内容不覆盖）。
  */
 public final class BookExporter {
 
@@ -82,7 +82,7 @@ public final class BookExporter {
         return s;
     }
 
-    /** 导出到「下载/FreeReader/导出/<书名>.<ext>」（同名覆盖），返回写出的字节数。 */
+    /** 导出到「下载/FreeReader/导出/<书名>.<ext>」，返回导出文件字节数。 */
     public static long exportToDownload(Context ctx, LibraryStore.BookRecord r) throws IOException {
         File src = new File(r == null || r.path == null ? "" : r.path);
         if (!src.isFile()) throw new IOException("书籍文件不存在");

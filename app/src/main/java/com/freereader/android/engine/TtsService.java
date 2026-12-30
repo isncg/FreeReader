@@ -21,6 +21,7 @@ import android.os.SystemClock;
 
 import com.freereader.android.core.ir.Book;
 import com.freereader.android.core.ir.Section;
+import com.freereader.android.core.shelf.ProgressIo;
 import com.freereader.android.core.tts.TtsCatalog;
 import com.freereader.android.core.tts.TtsController;
 import com.freereader.android.core.tts.VoiceCatalog;
@@ -29,9 +30,9 @@ import com.freereader.android.store.LibraryStore;
 import com.freereader.android.store.Prefs;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Map;
 
 /**
  * 朗读前台服务（mediaPlayback）：持有系统 TTS 引擎 + 纯 Java 朗读状态机，
@@ -89,7 +90,7 @@ public final class TtsService extends Service {
 
     private static StartReq pending;
     private static TtsService inst;
-    private static final List<Listener> listeners = new ArrayList<>();
+    private static final Map<Listener, String> listeners = new LinkedHashMap<>();
 
     // ---------- 静态入口（全部主线程） ----------
 
@@ -111,12 +112,21 @@ public final class TtsService extends Service {
         return inst;
     }
 
-    public static void addListener(Listener l) {
-        if (l != null && !listeners.contains(l)) listeners.add(l);
+    public static void addListener(String bookId, Listener l) {
+        if (l != null && bookId != null && !bookId.isEmpty()) listeners.put(l, bookId);
     }
 
     public static void removeListener(Listener l) {
         listeners.remove(l);
+    }
+
+    /** IDLE、初始化失败和收尾时 snapshot 可能为空，按发出事件的会话选取接收方。 */
+    private List<Listener> bookListeners() {
+        List<Listener> result = new ArrayList<>();
+        for (Map.Entry<Listener, String> entry : listeners.entrySet()) {
+            if (entry.getValue().equals(bookId)) result.add(entry.getKey());
+        }
+        return result;
     }
 
     public static boolean isActiveFor(String bookId) {
@@ -252,7 +262,7 @@ public final class TtsService extends Service {
     private MediaSession session;
     private NotificationManager nm;
 
-    private ExecutorService io;
+    private ProgressIo io;
     private LibraryStore store;
     private long lastProgressSave = 0;
 
@@ -265,8 +275,8 @@ public final class TtsService extends Service {
     public void onCreate() {
         super.onCreate();
         inst = this;
-        io = Executors.newSingleThreadExecutor();
         store = new LibraryStore(this);
+        io = new ProgressIo(store::close);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         createChannel();
@@ -414,6 +424,7 @@ public final class TtsService extends Service {
             new Prefs(this).setTtsModelId(modelId);
         }
         engine = new TtsEngine(this, engineCallback, modelId, new Prefs(this).ttsSpeaker(modelId));
+        engine.setRate(rate);
         Log.line(TAG, "开始 书=《" + bookTitle + "》 sec=" + startSection + " off=" + startOffset
                 + " rate=" + rate + " 音色=" + (modelId.isEmpty() ? "（未下载任何音色）" : modelId)
                 + " 说话人=" + new Prefs(this).ttsSpeaker(modelId));
@@ -427,7 +438,7 @@ public final class TtsService extends Service {
         closing = true;
         disarmWatchdog();
         main.removeCallbacksAndMessages(null);
-        saveProgressNowNow();
+        saveProgressNow();
         releaseFocus();
         if (engine != null) {
             engine.release();
@@ -439,7 +450,7 @@ public final class TtsService extends Service {
         }
         startBook = null;
         stopForegroundCompat();
-        shutdownIo();
+        io.close();
         notifyStateIdleSafe();
     }
 
@@ -447,20 +458,14 @@ public final class TtsService extends Service {
     private void stopAll() {
         if (closing) return;
         Log.line(TAG, "停止朗读");
-        saveProgressNowNow();
-        TtsController c = controller;
-        if (c != null && c.state() != TtsController.State.IDLE) {
-            closing = true; // 先置位：controller.stop() 触发的 onState 不再调度收尾
-            c.stop();
-            closing = false;
-        }
         hardClose();
         stopSelf();
     }
 
     private void scheduleIdleCleanup() {
+        final TtsController owner = controller;
         main.postDelayed(() -> {
-            if (closing || starting || engine == null) return;
+            if (closing || starting || engine == null || controller != owner) return;
             if (controller == null || controller.state() == TtsController.State.IDLE) {
                 Log.line(TAG, "朗读结束，收尾");
                 hardClose();
@@ -575,9 +580,10 @@ public final class TtsService extends Service {
             if (closing) return;
             starting = false;
             Log.line(TAG, "引擎失败：" + message);
+            final TtsEngine failed = engine;
             notifyError(message);
             main.post(() -> {
-                if (!closing) {
+                if (!closing && engine == failed) {
                     hardClose();
                     stopSelf();
                 }
@@ -612,13 +618,13 @@ public final class TtsService extends Service {
             Log.line(TAG, "状态 " + state);
             updateSession(state);
             updateNotification();
-            for (Listener l : new ArrayList<>(listeners)) l.onTtsState(state);
+            for (Listener l : bookListeners()) l.onTtsState(state);
             if (state == TtsController.State.IDLE && !closing) scheduleIdleCleanup();
         }
 
         @Override
         public void onSentence(int sectionIndex, int start, int end) {
-            for (Listener l : new ArrayList<>(listeners)) l.onTtsSentence(sectionIndex, start, end);
+            for (Listener l : bookListeners()) l.onTtsSentence(sectionIndex, start, end);
             updateNotification();
             maybeSaveProgress();
         }
@@ -626,13 +632,13 @@ public final class TtsService extends Service {
         @Override
         public void onFinished() {
             Log.line(TAG, "全书朗读完毕");
-            for (Listener l : new ArrayList<>(listeners)) l.onTtsFinished();
+            for (Listener l : bookListeners()) l.onTtsFinished();
         }
 
         @Override
         public void onError(String message) {
             Log.line(TAG, "控制器错误：" + message);
-            for (Listener l : new ArrayList<>(listeners)) l.onTtsError(message);
+            notifyError(message);
         }
     };
 
@@ -860,11 +866,11 @@ public final class TtsService extends Service {
     }
 
     private void notifyError(String message) {
-        for (Listener l : new ArrayList<>(listeners)) l.onTtsError(message);
+        for (Listener l : bookListeners()) l.onTtsError(message);
     }
 
     private void notifyStateIdleSafe() {
-        for (Listener l : new ArrayList<>(listeners)) l.onTtsState(TtsController.State.IDLE);
+        for (Listener l : bookListeners()) l.onTtsState(TtsController.State.IDLE);
     }
 
     // ---------- 进度落盘（朗读位置为准，与页面无关） ----------
@@ -879,13 +885,13 @@ public final class TtsService extends Service {
     private void saveProgressNow() {
         TtsController c = controller;
         Book b = c == null ? null : c.book();
-        if (b == null || bookId.isEmpty() || io == null || io.isShutdown()) return;
+        if (b == null || bookId.isEmpty()) return;
         final String id = bookId;
         final int si = c.sectionIndex();
+        if (si < 0 || si >= b.sections.size()) return;
         final int anchor = c.sentenceStart();
         final float pct = (b.charsBefore(si) + anchor) * 100f / Math.max(1, b.totalChars());
         final LibraryStore st = store;
-        if (st == null) return;
         io.execute(() -> {
             try {
                 st.saveProgress(id, si, anchor, pct);
@@ -895,34 +901,4 @@ public final class TtsService extends Service {
         });
     }
 
-    /** 收尾时同步拿位置（controller 马上要被置空）。 */
-    private void saveProgressNowNow() {
-        saveProgressNow();
-    }
-
-    private void shutdownIo() {
-        final ExecutorService ex = io;
-        final LibraryStore st = store;
-        io = null;
-        store = null;
-        if (ex != null) {
-            try {
-                ex.execute(() -> {
-                    if (st != null) {
-                        try {
-                            st.close();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {
-            }
-            ex.shutdown();
-        } else if (st != null) {
-            try {
-                st.close();
-            } catch (Throwable ignored) {
-            }
-        }
-    }
 }

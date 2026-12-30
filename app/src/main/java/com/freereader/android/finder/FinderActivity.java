@@ -64,7 +64,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -111,6 +110,7 @@ public final class FinderActivity extends Activity {
 
     private volatile boolean activityResumed;      // 界面在前台（下载确认/压缩包选择要等回到找书页再弹）
     private PendingImport dialogShownFor;          // 已经弹过确认框的待确认项（避免重复弹）
+    private ArchivePending archiveShownFor;
     // 下载任务不随 Activity 销毁而丢：待确认文件/压缩包选择放进程级静态，新开的找书页 onResume 也能接上
     private static volatile ArchivePending pendingArchivePicker;   // 下载页在前台时暂存的压缩包多文件选择
     private static volatile FinderActivity foreground;             // 当前在前台的找书页实例（下载线程完成时通知它）
@@ -246,9 +246,7 @@ public final class FinderActivity extends Activity {
         // 默认直接开一个新对话（历史对话不再自动恢复：老对话可能很长，载入会卡；
         // 想接着聊的从顶栏「历史」里点开）
         startNewChat();
-        Log.line("finder", "默认新对话 id=" + chatId);
-        Log.line("finder", "打开 AI 找书 v=" + Log.version() + " endpoint=" + prefs.aiEndpoint()
-                + " model=" + prefs.aiModel() + " keyLen=" + prefs.aiKey().length());
+        Log.line("finder", "打开 AI 找书 v=" + Log.version());
     }
 
     @Override
@@ -270,10 +268,10 @@ public final class FinderActivity extends Activity {
     /** 把进程级待处理（压缩包多文件选择 / 核验完待确认）交给当前前台页面；下载线程完成后也会调它。 */
     private void deliverPending() {
         if (isFinishing() || isDestroyed() || !activityResumed) return;
-        if (pendingArchivePicker != null) {
-            ArchivePending ap = pendingArchivePicker;
-            pendingArchivePicker = null;
-            if (DownloadStore.has(this, ap.tid)) showArchivePicker(ap);
+        ArchivePending ap = pendingArchivePicker;
+        if (ap != null) {
+            if (!DownloadStore.has(this, ap.tid)) pendingArchivePicker = null;
+            else if (archiveShownFor != ap) showArchivePicker(ap);
             return;
         }
         PendingImport pi = pendingImport;
@@ -322,7 +320,6 @@ public final class FinderActivity extends Activity {
         super.onPause();
         activityResumed = false;
         if (foreground == this) foreground = null;
-        dialogShownFor = null;
         persist(); // 离开页面就落盘（agent 跑到一半被抓走也不丢消息列表）
     }
 
@@ -382,7 +379,7 @@ public final class FinderActivity extends Activity {
         refreshTranscript(true);
         hideWebView();
         closeHistoryDrawer();
-        Log.line("finder", "新对话 id=" + chatId);
+        Log.line("finder", "新对话");
     }
 
     /** 载入一个历史对话（消息列表 + 模型历史都恢复，可以接着聊）。 */
@@ -441,8 +438,7 @@ public final class FinderActivity extends Activity {
         closeHistoryDrawer();
         if (announce) {
             toast("已打开：" + chatTitle);
-            Log.line("finder", "打开历史对话 id=" + chatId + " 《" + chatTitle + "》 rows=" + s.rows.size()
-                    + " messages=" + s.messages.size());
+            Log.line("finder", "打开历史对话 rows=" + s.rows.size());
         }
     }
 
@@ -463,9 +459,9 @@ public final class FinderActivity extends Activity {
             s.turns = turns;
             s.messages.addAll(chat.history);
             s.rows.addAll(transcript.rows());
-            if (!chatStore.save(s)) Log.line("finder", "保存对话失败 id=" + chatId);
+            if (!chatStore.save(s)) Log.line("finder", "保存对话失败");
         } catch (Throwable t) {
-            Log.line("finder", "保存对话异常 " + t);
+            Log.line("finder", "保存对话异常");
         }
     }
 
@@ -482,7 +478,7 @@ public final class FinderActivity extends Activity {
                 t = ChatTitle.fallback(fallbackText);
             }
             final String title = t;
-            Log.line("finder", "对话标题=" + title + " id=" + idAt);
+            Log.line("finder", "对话标题已生成");
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || !idAt.equals(chatId)) return;
                 chatTitle = title;
@@ -514,7 +510,7 @@ public final class FinderActivity extends Activity {
             historyItems.clear();
             historyItems.addAll(chatStore.list());
         } catch (Throwable t) {
-            Log.line("finder", "读取历史对话失败 " + t);
+            Log.line("finder", "读取历史对话失败");
         }
         if (historyAdapter != null) historyAdapter.notifyDataSetChanged();
     }
@@ -937,7 +933,6 @@ public final class FinderActivity extends Activity {
             if (titleView != null) titleView.setText(explicitNow);
         }
         pendingCapture = null;
-        pendingImport = null; // 上一份等确认的文件作废
         busy = true;
         agentRunning = true;
         input.setText(""); // 聊天：发出后清空输入框，历史留在消息列表
@@ -1075,7 +1070,7 @@ public final class FinderActivity extends Activity {
                     Log.line("finder", "选择图片 bytes≈" + (url.length() * 3 / 4));
                 });
             } catch (Throwable t) {
-                Log.line("finder", "读取图片失败 " + Log.stack(t));
+                Log.line("finder", "读取图片失败");
                 setStatus("读取图片失败：" + t.getMessage());
                 toast("读取图片失败：" + t.getMessage());
             }
@@ -1149,10 +1144,10 @@ public final class FinderActivity extends Activity {
         }
         final long t0 = System.currentTimeMillis();
         BookQuery q = BookQuery.parse(text);
-        Log.line("finder", "agent 开始 text=" + text + (bootstrap == null ? "" : " (bootstrap)")
+        int maxSteps = AgentSession.effectiveMaxSteps(cfg.maxSteps, text, chat, excerptSink != null);
+        Log.line("finder", "agent 开始" + (bootstrap == null ? "" : " (bootstrap)")
                 + (images == null || images.isEmpty() ? "" : " 图片=" + images.size())
-                + " endpoint=" + cfg.endpoint() + " model=" + cfg.model
-                + " maxSteps=" + AgentSession.effectiveMaxSteps(cfg.maxSteps, text, chat, excerptSink != null)
+                + " maxSteps=" + maxSteps
                 + " (cfg=" + cfg.maxSteps + ")");
         AgentSession.Listener listener = new AgentSession.Listener() {
             @Override
@@ -1202,17 +1197,12 @@ public final class FinderActivity extends Activity {
 
             @Override
             public void onTool(String name, String summary) {
-                Log.line("finder", "  tool " + name + " " + summary);
+                // 工具名、参数和摘要可能来自模型或网页，只在对话内展示。
             }
         };
         final AgentSession.Outcome o = AgentSession.turn(chat, q, text, bootstrap, images, cfg, browser, new AiHttp(), listener, excerptSink);
         Log.line("finder", "agent 结束 status=" + o.status + " steps=" + o.steps + " 候选=" + o.candidates.size()
-                + " note=" + o.note + " error=" + o.error + " 耗时=" + (System.currentTimeMillis() - t0) + "ms");
-        for (String tr : o.trace) Log.line("finder", "  trace " + tr);
-        for (Candidate c : o.candidates) {
-            Log.line("finder", "  候选 《" + c.title + "》 " + c.author + " [" + c.format + "] "
-                    + WebBrowser.hostOf(c.downloadUrl) + (c.needsLogin ? " 需登录" : ""));
-        }
+                + " 耗时=" + (System.currentTimeMillis() - t0) + "ms");
         runOnUiThread(() -> handleOutcome(o));
     }
 
@@ -1305,13 +1295,13 @@ public final class FinderActivity extends Activity {
             loginBar.setVisibility(View.VISIBLE);
             loginHint.setText("公开页面，不用登录：点页面里的文件即可下载（下载由 App 接管）。看完点【返回】回到消息列表。");
             status.setText("打开 " + WebBrowser.hostOf(c.downloadUrl) + " …");
-            Log.line("finder", "打开公开页面 host=" + WebBrowser.hostOf(c.downloadUrl) + " 《" + c.title + "》");
+            Log.line("finder", "打开公开页面 host=" + WebBrowser.hostOf(c.downloadUrl));
             worker.execute(() -> {
                 String res = null;
                 try {
                     res = browser.open(c.downloadUrl);
                 } catch (Throwable t) {
-                    Log.line("finder", "打开公开页面失败 " + t);
+                    Log.line("finder", "打开公开页面失败");
                     res = null;
                 }
                 final String problem = com.freereader.android.core.finder.PageCheck.openProblem(res);
@@ -1319,8 +1309,7 @@ public final class FinderActivity extends Activity {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
                     if (!problem.isEmpty()) {
-                        Log.line("finder", "打开公开页面未成功 host=" + WebBrowser.hostOf(c.downloadUrl)
-                                + " 原因=" + problem);
+                        Log.line("finder", "打开公开页面未成功 host=" + WebBrowser.hostOf(c.downloadUrl));
                         status.setText("页面打开失败：" + problem);
                         loginHint.setText("页面没有打开成功（" + problem + "）。可能是网络不稳：点【返回】回到消息列表，稍后再点这个链接重试。");
                         transcript.notice("页面打开失败：" + problem + "（可能是网络不稳；稍后可再点这个链接重试）");
@@ -1342,13 +1331,13 @@ public final class FinderActivity extends Activity {
         loginHint.setText("页面已打开：如需登录请直接在页面上操作（扫码或账号密码），点页面里的下载也会被 App 接管。"
                 + "若页面只让你「打开 App 下载」，到底部「设置」→「切换 UA」到桌面版再看。完成后点【继续】让 AI 接着找。");
         status.setText("打开 " + WebBrowser.hostOf(c.downloadUrl) + " …");
-        Log.line("finder", "登录交接 打开 host=" + WebBrowser.hostOf(c.downloadUrl) + " 《" + c.title + "》");
+        Log.line("finder", "登录交接 打开 host=" + WebBrowser.hostOf(c.downloadUrl));
         worker.execute(() -> {
             String res = null;
             try {
                 res = browser.open(c.downloadUrl);
             } catch (Throwable t) {
-                Log.line("finder", "登录交接打开失败 " + t);
+                Log.line("finder", "登录交接打开失败");
                 res = null;
             }
             final String problem = com.freereader.android.core.finder.PageCheck.openProblem(res);
@@ -1356,8 +1345,7 @@ public final class FinderActivity extends Activity {
                 busy = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (!problem.isEmpty()) {
-                    Log.line("finder", "登录交接打开未成功 host=" + WebBrowser.hostOf(c.downloadUrl)
-                            + " 原因=" + problem);
+                    Log.line("finder", "登录交接打开未成功 host=" + WebBrowser.hostOf(c.downloadUrl));
                     status.setText("页面打开失败：" + problem);
                     loginHint.setText("页面没有打开成功（" + problem + "）。可能是网络不稳：点【继续】让 AI 换别的链接，或退出稍后再点。");
                     transcript.notice("页面打开失败：" + problem + "（可能是网络不稳；稍后可再点这个链接重试）");
@@ -1424,6 +1412,7 @@ public final class FinderActivity extends Activity {
 
     private void onDownloadCaptured(String url, String cookie, String name) {
         if (url == null || url.isEmpty()) return;
+        if (pendingArchivePicker != null || pendingImport != null) return;
         if (busy) {
             pendingCapture = new Capture(url, cookie, name);
             return;
@@ -1448,7 +1437,7 @@ public final class FinderActivity extends Activity {
             lastMismatchNote = "注：候选标注的是 " + want.toUpperCase(Locale.ROOT) + "，网盘里实际下载到的是 "
                     + ext.toUpperCase(Locale.ROOT) + " 文件（" + pc.name + "），已按 "
                     + ext.toUpperCase(Locale.ROOT) + " 入库。";
-            Log.line("finder", "下载格式与候选不一致 候选=" + want + " 实际=" + ext + " name=" + pc.name);
+            Log.line("finder", "下载格式与候选不一致");
             transcript.notice(lastMismatchNote);
             refreshTranscript(true);
             persist();
@@ -1468,7 +1457,7 @@ public final class FinderActivity extends Activity {
     /** 捕获到的文件当前版本打不开（EPUB/PDF/…）：明确告诉用户，并可选让 AI 继续找 TXT 版。 */
     private void askForSupportedFormat(String name, String ext) {
         final String label = ext == null || ext.isEmpty() ? "无扩展名文件" : ext.toUpperCase(Locale.ROOT) + " 文件";
-        Log.line("finder", "捕获到当前版本打不开的文件 name=" + name + " ext=" + ext);
+        Log.line("finder", "捕获到当前版本打不开的文件");
         setStatus("捕获到 " + label + "（" + name + "）：当前版本只读 " + BookFormats.acceptedLabel() + "，未下载。");
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
@@ -1487,7 +1476,7 @@ public final class FinderActivity extends Activity {
     /** 捕获到 RAR/7Z 这类不支持自动解压的压缩包：不下载，明确说明并可选让 AI 继续找 TXT/ZIP。 */
     private void askForUnsupportedArchive(String name, String ext) {
         final String label = ext.toUpperCase(Locale.ROOT);
-        Log.line("finder", "捕获到不支持解压的压缩包 name=" + name + " ext=" + ext);
+        Log.line("finder", "捕获到不支持解压的压缩包");
         setStatus("捕获到 " + label + " 压缩包（" + name + "）：当前版本不支持解压这类压缩包，未下载。");
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
@@ -1507,43 +1496,31 @@ public final class FinderActivity extends Activity {
      * 返回 "" 表示已开始重试；否则返回给用户看的提示。
      */
     public static String retryFailed(String tid) {
-        FinderActivity fa = lastInstance;
-        if (fa == null || fa.isFinishing() || fa.isDestroyed()) {
-            return "找书页面已关闭，请先回到「找书」页再重试。";
-        }
-        DownloadJobs.Retry r = DownloadJobs.retry(tid);
-        if (r == null) {
-            return "无法继续：这个任务的下载地址没有保留到本次运行之外（App 重启后会清空），请重新找书下载。";
-        }
-        return fa.beginRetry(tid, r);
-    }
-
-    private String beginRetry(final String tid, final DownloadJobs.Retry r) {
-        return beginTask(tid, r, "重试");
+        return retryTask(tid, "重试");
     }
 
     /** 下载管理页点击已暂停任务：用同一 tid/原下载信息继续（.part 存在时由 Downloader 用 Range 续传）。 */
     public static String resumePaused(String tid) {
-        FinderActivity fa = lastInstance;
-        if (fa == null || fa.isFinishing() || fa.isDestroyed()) {
-            return "找书页面已关闭，请先回到「找书」页再继续。";
-        }
+        return retryTask(tid, "继续");
+    }
+
+    private static String retryTask(String tid, String verb) {
         DownloadJobs.Retry r = DownloadJobs.retry(tid);
-        if (r == null) {
-            return "无法继续：这个任务的下载地址没有保留到本次运行之外（App 重启后会清空），请重新找书下载。";
-        }
-        return fa.beginTask(tid, r, "继续");
+        if (r == null) return DownloadJobs.NO_RETRY;
+        FinderActivity fa = lastInstance;
+        if (fa == null) return "找书页面已关闭，请先回到「找书」页再" + verb + "。";
+        return fa.beginTask(tid, r, verb);
     }
 
     private String beginTask(final String tid, final DownloadJobs.Retry r, String verb) {
         if (isFinishing() || isDestroyed()) return "找书页面已关闭，请先回到「找书」页再" + verb + "。";
+        if (pendingArchivePicker != null || pendingImport != null) return "请先回到「找书」页处理待确认的文件。";
         if (busy || agentRunning) return "正在处理其它任务，请等它结束后再" + verb + "。";
         busy = true;
         lastMismatchNote = "";
         DownloadStore.restart(this, tid, verb.equals("继续") ? "正在继续下载…" : "正在重试下载…");
         DownloadJobs.beginRun(tid);
-        Log.line("finder", "任务 " + tid + " 手动" + verb + " 《" + r.title + "》 fmt=" + r.format
-                + " host=" + WebBrowser.hostOf(r.url) + " cookie=" + (!r.cookie.isEmpty()));
+        Log.line("finder", "任务 " + tid + " 手动" + verb + " host=" + WebBrowser.hostOf(r.url));
         DownloadJobs.submit(() -> doDownload(r.url, r.cookie, r.title, r.format, tid));
         return "";
     }
@@ -1551,26 +1528,38 @@ public final class FinderActivity extends Activity {
     /** 删除下载任务：取消/停止进行中的下载、清理 .part 与待确认数据；只删记录，已入库的书不动。 */
     public static void deleteTask(Context ctx, DownloadStore.Item it) {
         if (it == null || ctx == null) return;
+        if (DownloadStore.remove(ctx, it.id)) cleanupTask(ctx, it);
+    }
+
+    static void clearFinished(Context ctx) {
+        for (DownloadStore.Item it : DownloadStore.clearFinished(ctx)) cleanupTask(ctx, it);
+    }
+
+    private static void cleanupTask(Context ctx, DownloadStore.Item it) {
         final String tid = it.id;
         DownloadJobs.requestCancel(tid);
         DownloadJobs.Retry r = DownloadJobs.retry(tid);
-        if (r != null) {
+        if (r != null && (DownloadStore.ST_PAUSED.equals(it.state) || DownloadStore.ST_DOWNLOADING.equals(it.state)
+                || DownloadStore.ST_VERIFYING.equals(it.state))) {
             File part = partFileFor(ctx, r.url, r.title);
             if (part.exists()) part.delete();
         }
         DownloadJobs.forgetRetry(tid);
         PendingImport pi = pendingImport;
-        if (pi != null && tid.equals(pi.tid)) pendingImport = null;
+        if (pi != null && tid.equals(pi.tid)) {
+            pendingImport = null;
+            if (pi.srcFile != null) pi.srcFile.delete();
+        }
         ArchivePending ap = pendingArchivePicker;
         if (ap != null && tid.equals(ap.tid)) pendingArchivePicker = null;
-        boolean removed = DownloadStore.remove(ctx, tid);
-        Log.line("finder", "任务 " + tid + " 删除记录 removed=" + removed);
-        final FinderActivity fa = foreground;
+        Log.line("finder", "任务 " + tid + " state=DELETED");
+        final FinderActivity fa = lastInstance;
         if (fa != null) {
             fa.runOnUiThread(() -> {
                 if (fa.isFinishing() || fa.isDestroyed()) return;
                 if (fa.dialogShownFor != null && tid.equals(fa.dialogShownFor.tid)) fa.dialogShownFor = null;
-                fa.refreshTranscript(true);
+                if (fa.archiveShownFor != null && tid.equals(fa.archiveShownFor.tid)) fa.archiveShownFor = null;
+                if (foreground == fa) fa.refreshTranscript(true);
             });
         }
     }
@@ -1588,8 +1577,7 @@ public final class FinderActivity extends Activity {
         if (continueBtn != null) continueBtn.setText("继续");
         final String tid = Long.toString(System.currentTimeMillis());
         setStatus("正在下载《" + title + "》…");
-        Log.line("finder", "任务 " + tid + " state=QUEUED 《" + title + "》 fmt=" + format
-                + " host=" + WebBrowser.hostOf(url) + " cookie=" + (cookie != null && !cookie.isEmpty()));
+        Log.line("finder", "任务 " + tid + " state=QUEUED host=" + WebBrowser.hostOf(url));
         DownloadStore.Item di = new DownloadStore.Item();
         di.id = tid;
         di.title = title;
@@ -1599,9 +1587,10 @@ public final class FinderActivity extends Activity {
         di.startedAt = System.currentTimeMillis();
         di.updatedAt = di.startedAt;
         DownloadStore.add(this, di);
-        DownloadJobs.rememberRetry(tid, url, cookie, title, format);
+        String scopedCookie = Downloader.cookieFor(url, url, cookie);
+        DownloadJobs.rememberRetry(tid, url, scopedCookie, title, format);
         DownloadJobs.beginRun(tid);
-        DownloadJobs.submit(() -> doDownload(url, cookie, title, format, tid));
+        DownloadJobs.submit(() -> doDownload(url, scopedCookie, title, format, tid));
         // 点击链接开始下载后自动打开下载管理页面
         runOnUiThread(this::openDownloads);
     }
@@ -1611,7 +1600,7 @@ public final class FinderActivity extends Activity {
         try {
             startActivity(new Intent(this, DownloadActivity.class));
         } catch (Throwable t) {
-            Log.line("finder", "打开下载管理失败 " + t);
+            Log.line("finder", "打开下载管理失败");
         }
     }
 
@@ -1640,7 +1629,8 @@ public final class FinderActivity extends Activity {
                 try {
                     long maxBytes = "pdf".equalsIgnoreCase(format == null ? "" : format)
                             ? BookFiles.MAX_PDF_BYTES : BookFiles.MAX_IMPORT_BYTES;
-                    bytes = Downloader.download(u, cookie, part, maxBytes, new Downloader.Listener() {
+                    String scopedCookie = Downloader.cookieFor(url, u, cookie);
+                    bytes = Downloader.download(u, scopedCookie, part, maxBytes, new Downloader.Listener() {
                         @Override
                         public void onProgress(long got, long total) {
                             DownloadStore.progress(tid, got, total);
@@ -1668,8 +1658,7 @@ public final class FinderActivity extends Activity {
                     lastErr = e;
                     if (ui + 1 >= urls.size() || DownloadJobs.isCancelled(tid) || DownloadJobs.isPaused(tid)
                             || e instanceof Downloader.TooLargeException) throw e;
-                    Log.line("finder", "任务 " + tid + " 下载失败 " + WebBrowser.hostOf(u) + "："
-                            + e.getMessage() + "，试下一个镜像");
+                    Log.line("finder", "任务 " + tid + " 下载失败 " + WebBrowser.hostOf(u) + "，试下一个镜像");
                 }
             }
             if (lastErr != null) throw lastErr;
@@ -1682,7 +1671,7 @@ public final class FinderActivity extends Activity {
             boolean pdfExt = "pdf".equals(BookFormats.ext(title + "." + format));
             if (pdfExt || PdfBook.looksLikePdf(BookFiles.readHead(part, 1024))) {
                 String fn = title + ".pdf";
-                Log.line("finder", "任务 " + tid + " pdf file bytes=" + bytes + " file=" + fn);
+                Log.line("finder", "任务 " + tid + " pdf bytes=" + bytes);
                 keepPart = verifyDownloadedPdfFile(part, bytes, fn, tid, url, title, format, t0);
                 return;
             }
@@ -1698,7 +1687,7 @@ public final class FinderActivity extends Activity {
             if (EpubParser.looksLikeEpub(data) || "epub".equals(BookFormats.ext(title + "." + format))) {
                 String fn = title + ".epub";
                 ArchivePending ap = archivePending(data, bytes, fn, 1, tid, url, title, format, t0);
-                Log.line("finder", "任务 " + tid + " epub bytes=" + bytes + " file=" + fn);
+                Log.line("finder", "任务 " + tid + " epub bytes=" + bytes);
                 verifyDownloaded(ap, data, fn, "");
                 return;
             }
@@ -1732,16 +1721,21 @@ public final class FinderActivity extends Activity {
                 ap.format = format;
                 ap.t0 = t0;
                 Log.line("finder", "任务 " + tid + " 压缩包 zip bytes=" + bytes + " entries=" + zl.entries.size()
-                        + " 候选=" + cands.size() + " 最大=" + Archives.entryBase(cands.get(0).name));
+                        + " 候选=" + cands.size());
                 if (cands.size() == 1) {
                     extractAndVerify(ap, cands.get(0));
                 } else {
-                    pendingArchivePicker = ap;
-                    DownloadStore.update(this, tid, DownloadStore.ST_CHECKED,
-                            "压缩包内有 " + cands.size() + " 个 " + BookFormats.supportedLabel() + "，等待选择");
-                    notifyPendingReady();
+                    // 等待选择不是正在下载：由主线程串行发布/删除，避免迟到结果重新占住页面。
+                    runOnUiThread(() -> {
+                        busy = false;
+                        if (!DownloadStore.has(this, tid)) return;
+                        pendingArchivePicker = ap;
+                        DownloadStore.update(this, tid, DownloadStore.ST_CHECKED,
+                                "压缩包内有 " + cands.size() + " 个 " + BookFormats.supportedLabel() + "，点此回到找书页选择");
+                        notifyPendingReady();
+                    });
                 }
-                return; // busy 保持 true，等用户选完/放弃后由 extractAndVerify/showArchivePicker 收尾
+                return;
             }
             if (kind == Archives.KIND_GZIP) {
                 Archives.Extract ex = Archives.extractGzip(data, title + "." + format, BookFiles.MAX_IMPORT_BYTES);
@@ -1754,7 +1748,7 @@ public final class FinderActivity extends Activity {
                 if (BookFormats.ext(entryName).isEmpty()) entryName = entryName + ".txt";
                 String note = "压缩包：" + title + "." + format + "（GZIP，" + DownloadCheck.fmtBytes(fitInt(bytes))
                         + "）\n已提取：" + entryName + "（" + DownloadCheck.fmtBytes(ex.data.length) + "）";
-                Log.line("finder", "任务 " + tid + " 压缩包 gzip bytes=" + bytes + " → " + entryName
+                Log.line("finder", "任务 " + tid + " 压缩包 gzip bytes=" + bytes
                         + " entryBytes=" + ex.data.length);
                 ArchivePending ap = archivePending(data, bytes, title + "." + format, 1, tid, url, title, format, t0);
                 verifyDownloaded(ap, ex.data, entryName, note);
@@ -1773,7 +1767,7 @@ public final class FinderActivity extends Activity {
                 keepPart = true;
                 busy = false;
                 DownloadStore.update(this, tid, DownloadStore.ST_PAUSED, "已暂停，点继续下载接着下");
-                Log.line("finder", "任务 " + tid + " state=PAUSED 《" + title + "》 part="
+                Log.line("finder", "任务 " + tid + " state=PAUSED part="
                         + (part.exists() ? part.length() : 0) + " bytes");
                 return;
             }
@@ -1782,9 +1776,7 @@ public final class FinderActivity extends Activity {
                 else failCode = "NETWORK";
             }
             failDetail = t.getMessage() == null ? t.toString() : t.getMessage();
-            Log.line("finder", "任务 " + tid + " state=FAILED code=" + failCode + " detail=" + failDetail
-                    + " " + Log.stack(t));
-            finishFail(tid, title, format, url, failCode, failDetail, bytes, t0);
+            finishFail(tid, format, url, failCode, failDetail, bytes, t0);
         } finally {
             boolean cancelled = DownloadJobs.isCancelled(tid);
             DownloadJobs.endRun(tid);
@@ -1816,20 +1808,7 @@ public final class FinderActivity extends Activity {
 
     /** 压缩包里多个 TXT：列出（按大小降序）让用户选一本；放弃则不写任何文件。 */
     private void showArchivePicker(final ArchivePending ap) {
-        if (isFinishing() || isDestroyed()) {
-            busy = false;
-            return;
-        }
-        if (!activityResumed) {
-            // 下载管理页在前台：等回到找书页再让用户选
-            pendingArchivePicker = ap;
-            DownloadStore.update(this, ap.tid, DownloadStore.ST_CHECKED,
-                    "压缩包内有 " + ap.candidates.size() + " 个 " + BookFormats.supportedLabel()
-                            + "，点此回到找书页选择");
-            return;
-        }
-        DownloadStore.update(this, ap.tid, DownloadStore.ST_CHECKED,
-                "压缩包内有 " + ap.candidates.size() + " 个 " + BookFormats.supportedLabel() + "，等待选择");
+        archiveShownFor = ap;
         status.setText("压缩包内有 " + ap.candidates.size() + " 个 " + BookFormats.supportedLabel()
                 + " 文件，请选择要加入书架的一本。");
         final List<Archives.Entry> shown = ap.candidates.size() > MAX_ARCHIVE_PICK
@@ -1843,23 +1822,34 @@ public final class FinderActivity extends Activity {
                 .setTitle("压缩包内有 " + ap.candidates.size() + " 个文件（按大小排序）"
                         + (ap.candidates.size() > shown.size() ? "，列出前 " + shown.size() + " 个" : ""))
                 .setItems(items, (d, which) -> {
+                    if (pendingArchivePicker != ap) return;
+                    archiveShownFor = pendingArchivePicker = null;
+                    busy = true;
                     final Archives.Entry pick = shown.get(which);
                     setStatus("正在提取《" + Archives.entryBase(pick.name) + "》…");
-                    DownloadJobs.submit(() -> extractAndVerify(ap, pick));
+                    DownloadStore.update(this, ap.tid, DownloadStore.ST_VERIFYING, "正在提取并核验文件…");
+                    DownloadJobs.beginRun(ap.tid);
+                    DownloadJobs.submit(() -> {
+                        try {
+                            extractAndVerify(ap, pick);
+                        } finally {
+                            DownloadJobs.endRun(ap.tid);
+                        }
+                    });
                 })
                 .setNegativeButton("放弃", (d, w) -> {
-                    busy = false;
+                    if (pendingArchivePicker != ap) return;
+                    archiveShownFor = pendingArchivePicker = null;
                     DownloadJobs.forgetRetry(ap.tid);
                     DownloadStore.update(this, ap.tid, DownloadStore.ST_DISCARDED, "压缩包内多文件未选择（未入库）");
-                    Log.line("finder", "任务 " + ap.tid + " state=DISCARDED 压缩包未选择文件 archive=" + ap.archiveName
+                    Log.line("finder", "任务 " + ap.tid + " state=DISCARDED 压缩包未选择文件"
                             + " entries=" + ap.entries + " 候选=" + ap.candidates.size());
                     transcript.notice("已放弃：" + ap.archiveName + " 内有 " + ap.candidates.size()
                             + " 个 " + BookFormats.supportedLabel() + " 文件，未选择任何一本（未写入任何文件）");
                     persist();
                     refreshTranscript(true);
                     setStatus("已放弃选择，未写入任何文件。可继续找书。");
-                    DownloadJobs.submit(() -> writeTaskJson(ap.tid, ap.title, ap.format, ap.url, "DISCARDED", "",
-                            "压缩包内多文件未选择", ap.archiveBytes, "", ap.t0));
+                    DownloadJobs.submit(() -> writeTaskJson(ap.tid, ap.format, ap.url, "DISCARDED", "", ap.archiveBytes, ap.t0));
                 })
                 .setCancelable(false)
                 .show();
@@ -1875,9 +1865,7 @@ public final class FinderActivity extends Activity {
             Archives.Extract ex = Archives.extractZipEntry(ap.data, e, BookFiles.MAX_IMPORT_BYTES);
             if (!ex.ok) {
                 String code = "TOO_LARGE".equals(ex.error) ? "TOO_LARGE" : "CORRUPT";
-                Log.line("finder", "任务 " + ap.tid + " 解压失败 entry=" + e.name + " error=" + ex.error
-                        + " detail=" + ex.detail);
-                finishFail(ap.tid, ap.title, ap.format, ap.url, code,
+                finishFail(ap.tid, ap.format, ap.url, code,
                         "解压 " + Archives.entryBase(e.name) + " 失败：" + ex.detail, ap.archiveBytes, ap.t0);
                 return;
             }
@@ -1885,13 +1873,11 @@ public final class FinderActivity extends Activity {
             String note = "压缩包：" + ap.archiveName + "（ZIP，" + DownloadCheck.fmtBytes(fitInt(ap.archiveBytes))
                     + "，内含 " + ap.entries + " 个条目）\n已提取：" + base + "（"
                     + DownloadCheck.fmtBytes(ex.data.length) + "）";
-            Log.line("finder", "任务 " + ap.tid + " state=EXTRACTED archive=" + ap.archiveName + " entry=" + base
+            Log.line("finder", "任务 " + ap.tid + " state=EXTRACTED"
                     + " entryBytes=" + ex.data.length + " entries=" + ap.entries);
             verifyDownloaded(ap, ex.data, base, note);
         } catch (Throwable t) {
-            Log.line("finder", "任务 " + ap.tid + " state=FAILED code=EXTRACT detail=" + t + " " + Log.stack(t));
-            finishFail(ap.tid, ap.title, ap.format, ap.url, "CORRUPT",
-                    t.getMessage() == null ? t.toString() : t.getMessage(), ap.archiveBytes, ap.t0);
+            finishFail(ap.tid, ap.format, ap.url, "CORRUPT", "解压失败", ap.archiveBytes, ap.t0);
         }
     }
 
@@ -1910,8 +1896,7 @@ public final class FinderActivity extends Activity {
             if (entryTitle.isEmpty()) entryTitle = title;
             FileVerifier.Result v = FileVerifier.verifyPdfFile(part, entryTitle);
             if (!v.ok) {
-                Log.line("finder", "任务 " + tid + " PDF 校验失败 code=" + v.code + " detail=" + v.detail);
-                finishFail(tid, title, format, url, v.code, v.detail, bytes, t0);
+                finishFail(tid, format, url, v.code, v.detail, bytes, t0);
                 return false;
             }
             int pages = v.book == null ? 0 : v.book.sections.size();
@@ -1922,7 +1907,7 @@ public final class FinderActivity extends Activity {
             String report = DownloadCheck.report(cr, fileName, fitInt(bytes), 0, pages)
                     + (lastMismatchNote == null || lastMismatchNote.isEmpty() ? "" : "\n" + lastMismatchNote);
             Log.line("finder", "任务 " + tid + " state=VERIFYING→CHECKED ok=" + cr.ok + " ai=" + cr.aiUsed
-                    + " file=" + fileName + " title=《" + cr.title + "》 pages=" + pages
+                    + " pages=" + pages
                     + " bytes=" + bytes + " 核验耗时=" + (System.currentTimeMillis() - t0) + "ms");
             if (DownloadJobs.isCancelled(tid)) {
                 Log.line("finder", "任务 " + tid + " 已删除，忽略核验结果");
@@ -1943,22 +1928,10 @@ public final class FinderActivity extends Activity {
             pi.bytes = fitInt(bytes);
             pi.chars = 0;
             pi.t0 = t0;
-            pendingImport = pi;
-            busy = false;
-            if (!isFinishing() && !isDestroyed()) {
-                transcript.notice(report);
-                persist();
-            }
-            DownloadStore.update(this, tid, pi.title, DownloadStore.ST_CHECKED,
-                    "内容核验" + (cr.ok ? "通过" : "未通过") + " · " + fileName + " · "
-                            + DownloadCheck.fmtBytes(fitInt(bytes)) + " · 待确认是否加入书架",
-                    null);
-            notifyPendingReady();
+            publishImport(pi);
             return true;
         } catch (Throwable t) {
-            Log.line("finder", "任务 " + tid + " state=FAILED code=VERIFY detail=" + t + " " + Log.stack(t));
-            finishFail(tid, title, format, url, "CORRUPT",
-                    t.getMessage() == null ? t.toString() : t.getMessage(), bytes, t0);
+            finishFail(tid, format, url, "CORRUPT", "PDF 核验失败", bytes, t0);
             return false;
         }
     }
@@ -1984,7 +1957,7 @@ public final class FinderActivity extends Activity {
                     ? FileVerifier.verifyPdf(getCacheDir(), data, entryTitle)
                     : FileVerifier.verifyTxt(data, entryTitle);
             if (!v.ok) {
-                finishFail(tid, title, format, url, v.code, v.detail, ap.archiveBytes, t0);
+                finishFail(tid, format, url, v.code, v.detail, ap.archiveBytes, t0);
                 return;
             }
             // 下载并校验通过后不直接入库：先由 AI 核验内容，给出简短报告，再由用户确认（默认名/改名/放弃）
@@ -2001,7 +1974,7 @@ public final class FinderActivity extends Activity {
                     + DownloadCheck.report(cr, fileName, data.length, chars, pages)
                     + (lastMismatchNote == null || lastMismatchNote.isEmpty() ? "" : "\n" + lastMismatchNote);
             Log.line("finder", "任务 " + tid + " state=VERIFYING→CHECKED ok=" + cr.ok + " ai=" + cr.aiUsed
-                    + " file=" + fileName + " title=《" + cr.title + "》 author=" + cr.author + " chars=" + chars
+                    + " chars=" + chars
                     + " bytes=" + data.length + " 核验耗时=" + (System.currentTimeMillis() - t0) + "ms");
             if (DownloadJobs.isCancelled(tid)) {
                 Log.line("finder", "任务 " + tid + " 已删除，忽略核验结果");
@@ -2021,35 +1994,44 @@ public final class FinderActivity extends Activity {
             pi.bytes = data.length;
             pi.chars = chars;
             pi.t0 = t0;
-            pendingImport = pi;
-            busy = false;
-            if (!isFinishing() && !isDestroyed()) {
-                transcript.notice(report);
-                persist();
-            }
-            DownloadStore.update(this, tid, pi.title, DownloadStore.ST_CHECKED,
-                    "内容核验" + (cr.ok ? "通过" : "未通过") + " · " + fileName + " · "
-                            + DownloadCheck.fmtBytes(fitInt(data.length)) + " · 待确认是否加入书架",
-                    null);
-            // 页面可能已经离开/被销毁：通知当前前台找书页弹确认框；不在前台则等它 onResume 再弹
-            notifyPendingReady();
+            publishImport(pi);
         } catch (Throwable t) {
-            Log.line("finder", "任务 " + tid + " state=FAILED code=VERIFY detail=" + t + " " + Log.stack(t));
-            finishFail(tid, title, format, url, "CORRUPT",
-                    t.getMessage() == null ? t.toString() : t.getMessage(), ap.archiveBytes, t0);
+            finishFail(tid, format, url, "CORRUPT", "文件核验失败", ap.archiveBytes, t0);
         }
     }
 
+    /** 与删除/清空在同一线程交接，迟到的结果只释放文件，不再产生待确认项。 */
+    private void publishImport(PendingImport pi) {
+        runOnUiThread(() -> {
+            busy = false;
+            if (!DownloadStore.has(this, pi.tid)) {
+                if (pi.srcFile != null) pi.srcFile.delete();
+                return;
+            }
+            pendingImport = pi;
+            if (!isFinishing() && !isDestroyed()) {
+                transcript.notice(pi.report);
+                persist();
+            }
+            DownloadStore.update(this, pi.tid, pi.title, DownloadStore.ST_CHECKED,
+                    "内容核验" + (pi.ok ? "通过" : "未通过") + " · "
+                            + DownloadCheck.fmtBytes(pi.bytes) + " · 待确认是否加入书架",
+                    null);
+            notifyPendingReady();
+        });
+    }
+
     /** 下载/解压/核验失败的统一收尾（写任务 JSON、消息列表提示、清 busy、更新状态栏）。 */
-    private void finishFail(String tid, String title, String format, String url, String code, String detail,
+    private void finishFail(String tid, String format, String url, String code, String detail,
                             long bytes, long t0) {
         if (DownloadJobs.isCancelled(tid)) {
             busy = false;
             return;
         }
-        writeTaskJson(tid, title, format, url, "FAILED", code, detail, bytes, "", t0);
+        Log.line("finder", "任务 " + tid + " state=FAILED code=" + code + " bytes=" + bytes);
+        writeTaskJson(tid, format, url, "FAILED", code, bytes, t0);
         final String msg = detail == null || detail.isEmpty() ? code : detail;
-        DownloadStore.update(this, tid, DownloadStore.ST_FAILED, "失败（" + code + "）：" + msg);
+        DownloadStore.update(this, tid, DownloadStore.ST_FAILED, "下载或核验失败（" + code + "）");
         busy = false;
         if (!isFinishing() && !isDestroyed()) {
             transcript.notice("下载失败（" + code + "）：" + msg);
@@ -2096,6 +2078,7 @@ public final class FinderActivity extends Activity {
                         (d, w) -> importPending(pi, pi.title))
                 .setNeutralButton("更改名字", (d, w) -> promptRename(pi))
                 .setNegativeButton("放弃", (d, w) -> discardPending(pi, "用户放弃"))
+                .setCancelable(false)
                 .show();
     }
 
@@ -2116,15 +2099,17 @@ public final class FinderActivity extends Activity {
                 .setPositiveButton("用这个书名加入", (d, w) ->
                         importPending(pi, DownloadCheck.sanitizeTitle(et.getText().toString(), pi.title)))
                 .setNegativeButton("取消", (d, w) -> showImportConfirmDialog(pi))
+                .setOnCancelListener(d -> showImportConfirmDialog(pi))
                 .show();
     }
 
     /** 确认加入书架（title 为最终书名；默认名或用户改名）。 */
     private void importPending(final PendingImport pi, final String title) {
         if (pi == null || pendingImport != pi) return;
-        pendingImport = null;
+        dialogShownFor = pendingImport = null;
         final String useTitle = DownloadCheck.sanitizeTitle(title, pi.title);
         busy = true;
+        DownloadStore.update(this, pi.tid, DownloadStore.ST_VERIFYING, "正在加入书架…");
         setStatus("正在加入书架《" + useTitle + "》…");
         DownloadJobs.submit(() -> {
             LibraryStore ls = new LibraryStore(getApplicationContext());
@@ -2137,9 +2122,9 @@ public final class FinderActivity extends Activity {
                     pi.srcFile.delete();
                 }
                 if (ir.status == BookImporter.FAIL) {
-                    Log.line("finder", "任务 " + pi.tid + " state=FAILED code=CORRUPT detail=" + ir.message);
-                    writeTaskJson(pi.tid, pi.title, pi.format, pi.url, "FAILED", "CORRUPT", ir.message, pi.bytes, "", pi.t0);
-                    DownloadStore.update(this, pi.tid, DownloadStore.ST_FAILED, "加入书架失败：" + ir.message);
+                    Log.line("finder", "任务 " + pi.tid + " state=FAILED code=CORRUPT");
+                    writeTaskJson(pi.tid, pi.format, pi.url, "FAILED", "CORRUPT", pi.bytes, pi.t0);
+                    DownloadStore.update(this, pi.tid, DownloadStore.ST_FAILED, "加入书架失败（CORRUPT）");
                     transcript.notice("加入书架失败：" + ir.message);
                     busy = false;
                     persist();
@@ -2152,11 +2137,10 @@ public final class FinderActivity extends Activity {
                 }
                 boolean already = ir.status == BookImporter.SKIP;
                 DownloadJobs.forgetRetry(pi.tid);
-                Log.line("finder", "任务 " + pi.tid + " state=VERIFYING→IMPORTED id=" + ir.id + " 《" + ir.title
-                        + "》 sections=" + ir.sections + " already=" + already
-                        + " 改名=" + !useTitle.equals(pi.title)
+                Log.line("finder", "任务 " + pi.tid + " state=VERIFYING→IMPORTED"
+                        + " sections=" + ir.sections + " already=" + already
                         + " totalMs=" + (System.currentTimeMillis() - pi.t0));
-                writeTaskJson(pi.tid, pi.title, pi.format, pi.url, "IMPORTED", "", "", pi.bytes, ir.id, pi.t0);
+                writeTaskJson(pi.tid, pi.format, pi.url, "IMPORTED", "", pi.bytes, pi.t0);
                 DownloadStore.update(this, pi.tid, ir.title, DownloadStore.ST_IMPORTED,
                         (already ? "已在书架" : "已加入书架") + "（" + ir.sections + " 节），点此打开阅读", ir.id);
                 transcript.notice("已加入书架：《" + ir.title + "》（" + ir.sections + " 节）");
@@ -2169,10 +2153,9 @@ public final class FinderActivity extends Activity {
                     showDoneDialog(ir.title, ir.id, already);
                 });
             } catch (Throwable t) {
-                Log.line("finder", "任务 " + pi.tid + " state=FAILED code=IMPORT detail=" + t + " " + Log.stack(t));
-                writeTaskJson(pi.tid, pi.title, pi.format, pi.url, "FAILED", "IMPORT",
-                        t.getMessage() == null ? t.toString() : t.getMessage(), pi.bytes, "", pi.t0);
-                DownloadStore.update(this, pi.tid, DownloadStore.ST_FAILED, "加入书架失败：" + t.getMessage());
+                Log.line("finder", "任务 " + pi.tid + " state=FAILED code=IMPORT");
+                writeTaskJson(pi.tid, pi.format, pi.url, "FAILED", "IMPORT", pi.bytes, pi.t0);
+                DownloadStore.update(this, pi.tid, DownloadStore.ST_FAILED, "加入书架失败（IMPORT）");
                 transcript.notice("加入书架失败：" + t.getMessage());
                 busy = false;
                 persist();
@@ -2190,21 +2173,20 @@ public final class FinderActivity extends Activity {
     /** 放弃加入书架：不写任何文件，只留一条消息记录。 */
     private void discardPending(final PendingImport pi, final String why) {
         if (pi == null || pendingImport != pi) return;
-        pendingImport = null;
+        dialogShownFor = pendingImport = null;
         busy = false;
         if (pi.srcFile != null) {
             //noinspection ResultOfMethodCallIgnored
             pi.srcFile.delete();
         }
         DownloadJobs.forgetRetry(pi.tid);
-        Log.line("finder", "任务 " + pi.tid + " state=DISCARDED 《" + pi.title + "》 bytes=" + pi.bytes + " " + why);
+        Log.line("finder", "任务 " + pi.tid + " state=DISCARDED bytes=" + pi.bytes);
         DownloadStore.update(this, pi.tid, DownloadStore.ST_DISCARDED, "已放弃加入书架（未入库）：" + why);
         transcript.notice("已放弃加入书架：《" + pi.title + "》（" + pi.fileName + "，未入库）");
         persist();
         refreshTranscript(true);
         setStatus("已放弃加入书架，未写入任何文件。可继续找书。");
-        DownloadJobs.submit(() -> writeTaskJson(pi.tid, pi.title, pi.format, pi.url, "DISCARDED", "", why,
-                pi.bytes, "", pi.t0));
+        DownloadJobs.submit(() -> writeTaskJson(pi.tid, pi.format, pi.url, "DISCARDED", "", pi.bytes, pi.t0));
     }
 
     private void showDoneDialog(String title, String bookId, boolean already) {
@@ -2227,33 +2209,20 @@ public final class FinderActivity extends Activity {
                 .show();
     }
 
-    private void writeTaskJson(String tid, String title, String format, String url, String state, String failCode,
-                               String failDetail, long bytes, String bookId, long t0) {
+    /** 公共下载目录仅写诊断字段；不接收书名、用户输入、错误详情或入库 ID。 */
+    private void writeTaskJson(String tid, String format, String url, String state, String failCode,
+                               long bytes, long t0) {
         try {
             String j = "{\"task\":\"" + esc(tid) + "\",\"version\":\"" + esc(Log.version()) + "\","
-                    + "\"source\":\"ai\",\"title\":\"" + esc(title) + "\","
-                    + "\"format\":\"" + esc(format) + "\",\"url\":\"" + esc(redact(url)) + "\","
+                    + "\"source\":\"ai\",\"host\":\"" + esc(WebBrowser.hostOf(url)) + "\","
+                    + "\"format\":\"" + (CandidateLinks.isFileExt(format) ? format : "") + "\","
                     + "\"state\":\"" + esc(state) + "\","
-                    + "\"failCode\":\"" + esc(failCode) + "\",\"detail\":\"" + esc(failDetail) + "\","
-                    + "\"bytes\":" + bytes + ",\"bookId\":\"" + esc(bookId) + "\","
+                    + "\"failCode\":\"" + esc(failCode) + "\",\"bytes\":" + bytes + ","
                     + "\"ms\":" + (System.currentTimeMillis() - t0) + "}";
             Downloads.putBytes(getApplicationContext(), "FreeReader/finder", "task-" + tid + ".json", "application/json",
                     j.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
-            Log.line("finder", "写任务记录失败 " + t);
-        }
-    }
-
-    /** 日志里只留 scheme+host，路径/分享码不落盘。 */
-    static String redact(String url) {
-        if (url == null) return "";
-        try {
-            URI u = new URI(url);
-            String host = u.getHost();
-            if (host == null) return "(invalid)";
-            return (u.getScheme() == null ? "https" : u.getScheme()) + "://" + host;
-        } catch (Throwable t) {
-            return "(invalid)";
+            Log.line("finder", "写任务记录失败");
         }
     }
 

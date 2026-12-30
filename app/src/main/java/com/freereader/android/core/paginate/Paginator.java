@@ -3,6 +3,7 @@ package com.freereader.android.core.paginate;
 import com.freereader.android.core.ir.Block;
 import com.freereader.android.core.ir.Heading;
 import com.freereader.android.core.ir.PageBreak;
+import com.freereader.android.core.ir.Pre;
 import com.freereader.android.core.ir.Section;
 
 import java.util.ArrayList;
@@ -13,7 +14,7 @@ import java.util.List;
  *
  * 规则（与 AGENTS.md §5 对应）：
  *  - 块间距 = max(上一块 bottom, 本块 top)，页首块丢弃上 margin
- *  - noSplit 块放不下整块换页；块高于整页时在空页上强制放下（渲染端裁到内容区）
+ *  - noSplit 块放不下整块换页；高于整页的 Pre 改为逐行分页，图片由引擎等比缩放
  *  - 孤寡行（默认各 2 行）：页尾只有 1 行 → 整块换页；拆完下一页只剩 1 行 → 从前页借 1 行
  *  - keepWithNext（标题）：放不下「本块 + 下一块前 2 行」→ 整组换页
  *  - PageBreak / pageBreakBefore → 强制换页
@@ -98,7 +99,7 @@ public final class Paginator {
                 }
                 boolean fitsAll = startLine + k == n;
 
-                if (b.noSplit && !fitsAll) {
+                if (b.noSplit && !fitsAll && !(b instanceof Pre && lay.height() > pageHeight + EPS)) {
                     if (!cur.pieces.isEmpty()) {
                         finalizePage(cur);
                         pages.add(cur);
@@ -182,6 +183,8 @@ public final class Paginator {
                 int endLine = startLine + k - 1;
                 int absStart = b.flatStart + lay.lineStart(startLine);
                 int absEnd = b.flatStart + lay.lineEnd(endLine);
+                // 图片等无文本块也有 Section.finish() 写入的分隔换行，纳入区间才能按页首锚点找回该页。
+                if (b.flatLength == 0 && absEnd == absStart && absEnd < section.textLength()) absEnd++;
                 cur.pieces.add(new Page.Piece(bi, startLine, endLine, blockTop, absStart, absEnd));
                 y = blockTop + (lay.lineBottom(endLine) - lay.lineTop(startLine));
 

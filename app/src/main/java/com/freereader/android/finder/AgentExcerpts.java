@@ -142,7 +142,7 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
         ExcerptStore st = store();
         Excerpt dup = st.findByText(ExcerptRules.sourceKey(e), norm);
         if (dup != null) {
-            Log.line("excerpt", "AI 摘抄 重复跳过 书=《" + e.bookTitle + "》 host=" + e.site);
+            Log.line("excerpt", "AI 摘抄 重复跳过");
             return ok("这句已经摘抄过，未重复保存：" + ExcerptMarkdown.exportFileName(dup, st.list()));
         }
 
@@ -154,7 +154,7 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
             Log.line("excerpt", "AI 摘抄 导出失败 " + Log.stack(t));
             return ok("已记入摘抄本（导出文件失败：" + t.getMessage() + "）");
         }
-        Log.line("excerpt", "AI 摘抄 ok 字数=" + norm.length() + " 书=《" + e.bookTitle + "》 host=" + e.site + " path=" + path);
+        Log.line("excerpt", "AI 摘抄 ok 字数=" + norm.length());
         return ok("已摘抄 " + norm.length() + " 字到本地：" + path);
     }
 
@@ -196,8 +196,8 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
             } catch (Throwable t) {
                 exportErr = String.valueOf(t.getMessage());
             }
-            Log.line("excerpt", "AI 摘抄编辑 " + (r.deleted ? "删除" : "修改") + " 书=《" + ExcerptRules.cleanTitle(r.entry.bookTitle)
-                    + "》 #" + index + " 剩余=" + r.remaining + (exportErr.isEmpty() ? "" : " err=" + exportErr));
+            Log.line("excerpt", "AI 摘抄编辑 " + (r.deleted ? "删除" : "修改")
+                    + " #" + index + " 剩余=" + r.remaining + " 导出成功=" + exportErr.isEmpty());
             StringBuilder msg = new StringBuilder();
             msg.append(r.deleted ? "已删除第 " : "已更新第 ").append(index).append(" 条（《")
                     .append(ExcerptRules.cleanTitle(r.entry.bookTitle)).append("》现共 ").append(r.remaining).append(" 条");
@@ -330,8 +330,8 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
                     + " 字" + (added.size() > 1 ? "；超过单段 " + ExcerptParts.MAX_PART_CHARS + " 字，已自动拆成 " + added.size() + " 段" : "")
                     + "）到《" + b + "》，累计 " + m.get("parts") + " 段 " + m.get("totalChars") + " 字；"
                     + "这段的页面文本已从上下文移除；继续 page_read(from=" + (to + 1) + ") 看后面段落，或打开下一页");
-            Log.line("excerpt", "AI 分段抄录 page(段落) 书=《" + b + "》 seq=" + seqRange + "(+" + added.size() + ") 段=" + from + "–" + to
-                    + "/" + paras.size() + " chars=" + slice.length() + " offset=" + startOffset + " host=" + p.site);
+            Log.line("excerpt", "AI 分段抄录 page(段落) seq=" + seqRange + "(+" + added.size() + ") 段=" + from + "–" + to
+                    + "/" + paras.size() + " chars=" + slice.length() + " offset=" + startOffset);
             return JsonOut.write(m);
         } catch (Throwable t) {
             Log.line("excerpt", "AI 分段抄录 page(段落) 失败 " + Log.stack(t));
@@ -364,7 +364,9 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
                 m.put("message", "offset=" + off + " 已到页面末尾（本页共 " + total + " 字），无需再抄；打开下一页继续或调用 excerpt_merge 合并");
                 return JsonOut.write(m);
             }
-            int end = Math.min(total, off + len);
+            off = ExcerptPage.boundary(text, off);
+            int end = ExcerptPage.boundary(text, off + Math.min(total - off, len));
+            if (end == off) end = off + 2; // length=1，但首字符为完整代理对
             String slice = text.substring(off, end);
             if (slice.trim().isEmpty()) {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -409,8 +411,8 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
             m.put("pageDone", done);
             m.put("message", "已抄录第 " + p.seq + " 段（" + p.chars + " 字）到《" + b + "》，本页剩余 " + (total - end) + " 字"
                     + (done ? "（本页已抄完，请打开下一页继续，或调用 excerpt_merge 合并）" : "；接着用 offset=" + end + " 继续抄"));
-            Log.line("excerpt", "AI 分段抄录 page 书=《" + b + "》 seq=" + p.seq + " chars=" + p.chars + " offset=" + off
-                    + " pageChars=" + total + " host=" + p.site);
+            Log.line("excerpt", "AI 分段抄录 page seq=" + p.seq + " chars=" + p.chars + " offset=" + off
+                    + " pageChars=" + total);
             return JsonOut.write(m);
         } catch (Throwable t) {
             Log.line("excerpt", "AI 分段抄录 page 失败 " + Log.stack(t));
@@ -449,7 +451,7 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
                     + (added.size() > 1 ? "；超过单段 " + ExcerptParts.MAX_PART_CHARS + " 字，已自动拆成 " + added.size() + " 段" : "")
                     + "）到《" + b + "》，累计 " + m.get("parts") + " 段 " + m.get("totalChars")
                     + " 字；继续下一段或调用 excerpt_merge 校验合并");
-            Log.line("excerpt", "AI 分段抄录 part 书=《" + b + "》 seq=" + seqRange + "(+" + added.size() + ") chars=" + addedChars);
+            Log.line("excerpt", "AI 分段抄录 part seq=" + seqRange + "(+" + added.size() + ") chars=" + addedChars);
             return JsonOut.write(m);
         } catch (Throwable t) {
             Log.line("excerpt", "AI 分段抄录 part 失败 " + Log.stack(t));
@@ -505,8 +507,7 @@ public final class AgentExcerpts implements AgentSession.ExcerptSink {
             if (!exportErr.isEmpty()) msg.append("（导出文件失败：").append(exportErr).append("）");
             else msg.append("到 ").append(path).append("（这是手机存储里的真实路径；也可在书架「导入」里选中这个 .md 文件，加入书架用纯文本阅读）");
             m.put("message", msg.toString());
-            Log.line("excerpt", "AI 分段抄录 merge 书=《" + b + "》 段=" + r.parts + " 字=" + r.chars + " path=" + path
-                    + (exportErr.isEmpty() ? "" : " err=" + exportErr));
+            Log.line("excerpt", "AI 分段抄录 merge 段=" + r.parts + " 字=" + r.chars + " 导出成功=" + exportErr.isEmpty());
             return JsonOut.write(m);
         } catch (Throwable t) {
             Log.line("excerpt", "AI 分段抄录合并失败 " + Log.stack(t));

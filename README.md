@@ -4,13 +4,13 @@
 
 ## 功能
 
-- **可重排正文**（纯 Java 解析 + 系统 `StaticLayout` 排版）：TXT（自动识别编码/章节/目录）、EPUB 2/3、HTML、FB2、Markdown
-- **固定版式**：PDF（系统 `PdfRenderer`，适页/适宽/捏合缩放/裁白边/横屏连续滚动/内部与外部链接跳转）、CBZ
+- **可重排正文**（纯 Java 解析 + 系统 `StaticLayout` 排版）：TXT（自动识别编码/章节/目录）、无 DRM 的可重排 EPUB 2/3（支持部分 CSS）。Markdown 文件按纯文本导入和阅读。
+- **固定版式**：PDF（系统 `PdfRenderer`，适页/适宽/捏合缩放/裁白边/横屏连续滚动/内部与外部链接跳转）。暂不支持单独导入 HTML、FB2、CBZ。
 - **排版设置**：字体（内置思源宋体子集 / 系统字体）、字号、行距、段距、缩进、页边距、对齐、主题、章节标题分页方式，改设置即时重排并停在原处
 - **书架**：导入（内置文件浏览器，支持 ZIP/GZ 自动解压）、分组、重命名、导出到「下载」、分享给其它 App（微信等）
 - **AI 找书**（可选前端，独立于阅读链路）：用户自配 OpenAI 兼容 API + 内嵌 WebView 浏览器 Agent，聊天式找书、下载校验、确认入库；在线阅读时可自动分段摘抄/抄录导出 Markdown
 - **语音朗读**（离线）：内置 sherpa-onnx 运行时，音色为可下载的纯数据模型（VITS/Matcha 中文模型，含多说话人），支持锁屏/后台续读、句级高亮、自动翻页、通知与媒体按键
-- **朗读进度/书签/高亮/摘抄**全部保存在本机 SQLite；无自有账号、无云同步
+- **本地存储**：书架分组和阅读/朗读进度保存在 SQLite；摘抄使用本地 JSON 和分段文本，可导出 Markdown。当前高亮用于跟随朗读，尚未提供手动高亮和书签。无自有账号、无云同步。
 
 ## 构建
 
@@ -29,7 +29,7 @@ gradle :app:assembleDebug --offline
 ## 测试
 
 ```bash
-tools/run-tests.sh            # 纯 Java 断言（15 套，4806 项，秒级，不需要 Android SDK）
+tools/run-tests.sh            # 纯 Java 断言（不需要 Android SDK）
 gradle :app:compileDebugJavaWithJavac
 ```
 

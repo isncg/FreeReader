@@ -3,9 +3,13 @@ package com.freereader.android.core.tests;
 import com.freereader.android.core.ir.Block;
 import com.freereader.android.core.ir.Empty;
 import com.freereader.android.core.ir.Heading;
+import com.freereader.android.core.ir.ImageBlock;
+import com.freereader.android.core.ir.Pre;
 import com.freereader.android.core.ir.TextRun;
 import com.freereader.android.core.ir.Paragraph;
 import com.freereader.android.core.ir.Section;
+import com.freereader.android.core.paginate.BlockLayout;
+import com.freereader.android.core.paginate.BlockLayoutFactory;
 import com.freereader.android.core.paginate.Page;
 import com.freereader.android.core.paginate.PageList;
 import com.freereader.android.core.paginate.Paginator;
@@ -51,8 +55,10 @@ public final class TestPaginator {
         maxPagesLimit();
         noSplitMovesToNextPage();
         noSplitOversizeOnEmptyPage();
+        oversizePrePaginates();
         emptyBlocksSkipped();
         findPageBoundaries();
+        imagePageAnchors();
         reflowKeepsAnchor();
         realTextSanity();
         twoLineParagraphOnTinyPage();
@@ -268,6 +274,26 @@ public final class TestPaginator {
         eq(pl.pages.get(0).pieces.get(0).lineTo, 3, "noSplit over: forced all 4 lines");
     }
 
+    private static void oversizePrePaginates() {
+        Pre pre = new Pre();
+        pre.noSplit = true;
+        pre.text = "123456789\n".repeat(5) + "123456789";
+        Section s = sec(pre);
+        PageList pl = Paginator.paginate(s, W, 60f, F, Integer.MAX_VALUE);
+        eq(pl.size(), 2, "oversize pre: 6 lines split across two 3-line pages");
+        int line = 0;
+        for (Page p : pl.pages) {
+            Page.Piece pc = p.pieces.get(0);
+            eq(pc.lineFrom, line, "oversize pre: no missed or repeated lines");
+            eq(pc.lineTo, line + 2, "oversize pre: fits the page");
+            line = pc.lineTo + 1;
+        }
+        eq(line, 6, "oversize pre: all lines visible");
+        pre.text = "123456789\n123456789";
+        pl = Paginator.paginate(sec(para(20), pre), W, 60f, F, Integer.MAX_VALUE);
+        eq(pl.pages.get(1).pieces.get(0).lineFrom, 0, "short pre still moves as a whole");
+    }
+
     private static void emptyBlocksSkipped() {
         Section s = sec(para(10), new Empty(), para(10));
         PageList pl = Paginator.paginate(s, W, H, F, Integer.MAX_VALUE);
@@ -285,6 +311,32 @@ public final class TestPaginator {
         eq(pl.findPage(100), 2, "findPage(100)=2");
         eq(pl.findPage(119), 2, "findPage(119)=2");
         eq(pl.findPage(999), 2, "findPage(999)=last");
+    }
+
+    private static void imagePageAnchors() {
+        Section s = sec(new ImageBlock(), new ImageBlock(), para(10));
+        BlockLayoutFactory images = new BlockLayoutFactory() {
+            public float marginTop(Block b) { return 0; }
+            public float marginBottom(Block b) { return 0; }
+            public BlockLayout layout(Block b, float width) {
+                if (!(b instanceof ImageBlock)) return F.layout(b, width);
+                return new BlockLayout() {
+                    public int lineCount() { return 1; }
+                    public int lineStart(int i) { return 0; }
+                    public int lineEnd(int i) { return 0; }
+                    public float lineTop(int i) { return 0; }
+                    public float lineBottom(int i) { return H; }
+                };
+            }
+        };
+        PageList pages = Paginator.paginate(s, W, H, images, Integer.MAX_VALUE);
+        eq(pages.size(), 3, "two full-page images then text");
+        for (int i = 0; i < pages.size(); i++) {
+            Page page = pages.pages.get(i);
+            eq(pages.findPage(page.startOffset), i, "restore page from saved anchor");
+            check(page.startOffset < page.endOffset && page.endOffset <= s.textLength(),
+                    "each image has an anchor in flatText");
+        }
     }
 
     private static void twoLineParagraphOnTinyPage() {

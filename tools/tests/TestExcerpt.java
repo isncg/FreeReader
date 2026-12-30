@@ -735,6 +735,13 @@ public final class TestExcerpt {
 
         // appendAuto：page 分段自动拆分，offset 连续 → 合并无缝
         ExcerptParts root = new ExcerptParts(new File(dir, "chunks"));
+        String rare = rep('甲', max - 1) + "𠮷乙";
+        root.appendAuto("生僻字", "", rare, "", "https://x.test/p1", "", "page", 0);
+        ExcerptParts.MergeResult merged = root.merge("生僻字", rare.length(), 2);
+        check(merged.ok && rare.equals(merged.text), "3000 字边界处的生僻字落盘再合并不损坏");
+        String emoji = rep('甲', 599) + "😀乙";
+        java.util.List<ExcerptPage.Para> pp = ExcerptPage.split(emoji, 600);
+        check(pp.size() == 2 && pp.get(0).end == 599 && pp.get(1).text.equals("😀乙"), "分页选段不拆 emoji");
         StringBuilder body = new StringBuilder();
         for (int i = 0; i < max * 2 + 800; i++) body.append('文');
         java.util.List<ExcerptParts.PartMeta> added = root.appendAuto("长书", "作者", body.toString(), "第1页",

@@ -40,6 +40,7 @@ public final class TextEngine implements BlockLayoutFactory {
 
     private final TextPaint basePaint;
     private final Map<String, byte[]> resources;
+    private float contentHeight = Float.POSITIVE_INFINITY;
     private final IdentityHashMap<Block, StaticLayout> layouts = new IdentityHashMap<>();
     private final IdentityHashMap<Block, BlockLayout> adapters = new IdentityHashMap<>();
 
@@ -66,8 +67,13 @@ public final class TextEngine implements BlockLayoutFactory {
         return ImageStore.get(ctx, resources, ref, targetWidthPx);
     }
 
-    /** 图片块在版心宽 width 下的显示尺寸 {w, h}（按像素宽高比、按 density 折算、不超出 width）。 */
+    /** 图片占位与绘制共用同一比例，宽高都不超过版心。 */
     public float[] imageSize(ImageBlock ib, float width) {
+        return imageSize(ib, width, contentHeight);
+    }
+
+    public float[] imageSize(ImageBlock ib, float width, float height) {
+        if (width <= 0f || height <= 0f) return new float[]{0f, 0f};
         float natural = ib.width > 0 ? ib.width * typo.density : width;
         float w = Math.min(width, natural);
         if (w <= 0f) w = width;
@@ -77,6 +83,10 @@ public final class TextEngine implements BlockLayoutFactory {
         } else {
             h = Math.min(w, 160f * typo.density);
         }
+        if (h > height) {
+            w *= height / h;
+            h = height;
+        }
         return new float[]{w, h};
     }
 
@@ -85,6 +95,10 @@ public final class TextEngine implements BlockLayoutFactory {
     }
 
     public PageList paginate(float contentHeight, int maxPages) {
+        if (this.contentHeight != contentHeight) {
+            this.contentHeight = contentHeight;
+            adapters.keySet().removeIf(b -> b instanceof ImageBlock);
+        }
         return Paginator.paginate(section, contentWidth, contentHeight, this, maxPages, typo.titleOwnPage);
     }
 

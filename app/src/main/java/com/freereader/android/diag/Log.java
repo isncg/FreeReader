@@ -26,7 +26,10 @@ import java.util.Locale;
 public final class Log {
 
     private static final String FILE = "FreeReaderLog.txt";
-    private static final Object LOCK = new Object();
+    private static final java.util.concurrent.Executor WRITER = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(256), r -> new Thread(r, "reader-log"),
+            new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     private static Context app;
     private static Uri uri;
     private static String version = "?";
@@ -49,28 +52,24 @@ public final class Log {
         if (app == null) return;
         String s = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
         String out = s + " [" + tag + "] " + msg + "\n";
-        synchronized (LOCK) {
-            try {
-                OutputStream os = open();
-                if (os != null) {
-                    os.write(out.getBytes(StandardCharsets.UTF_8));
-                    os.close();
-                }
+        WRITER.execute(() -> {
+            try (OutputStream os = open()) {
+                if (os != null) os.write(out.getBytes(StandardCharsets.UTF_8));
             } catch (Throwable ignored) {
                 // 日志失败不能影响功能
             }
-        }
+        });
     }
 
     public static String stack(Throwable t) {
         if (t == null) return "null";
-        StringBuilder sb = new StringBuilder(t.toString());
+        StringBuilder sb = new StringBuilder(t.getClass().getName());
         StackTraceElement[] st = t.getStackTrace();
         for (int i = 0; i < Math.min(st.length, 8); i++) {
             sb.append("\n    at ").append(st[i]);
         }
         if (t.getCause() != null && t.getCause() != t) {
-            sb.append(" caused by ").append(t.getCause());
+            sb.append(" caused by ").append(t.getCause().getClass().getName());
         }
         return sb.toString();
     }

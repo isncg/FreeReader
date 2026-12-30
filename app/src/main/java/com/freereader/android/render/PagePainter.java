@@ -71,10 +71,12 @@ public final class PagePainter {
             }
             if (b instanceof ImageBlock) {
                 ImageBlock ib = (ImageBlock) b;
-                float[] sz = engine.imageSize(ib, content.width());
+                float[] sz = engine.imageSize(ib, content.width(), content.height() - pc.y);
                 float boxW = sz[0];
                 float h = sz[1];
+                if (boxW <= 0 || h <= 0) continue;
                 float top = content.top + pc.y;
+                int al = b.style != null ? b.style.align : Style.ALIGN_UNSET;
                 Bitmap bmp = engine.bitmap(ib.ref, (int) Math.ceil(boxW));
                 if (bmp != null) {
                     float bw = bmp.getWidth();
@@ -82,11 +84,7 @@ public final class PagePainter {
                     float scale = Math.min(boxW / bw, h / bh);
                     float dw = bw * scale;
                     float dh = bh * scale;
-                    int al = b.style != null ? b.style.align : Style.ALIGN_UNSET;
-                    float dx;
-                    if (al == Style.ALIGN_LEFT) dx = content.left;
-                    else if (al == Style.ALIGN_RIGHT) dx = content.right - dw;
-                    else dx = content.left + (boxW - dw) / 2f;
+                    float dx = imageLeft(content, dw, al);
                     Paint ip = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
                     canvas.drawBitmap(bmp, null, new RectF(dx, top, dx + dw, top + dh), ip);
                     continue;
@@ -94,13 +92,14 @@ public final class PagePainter {
                 Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                 p.setColor(theme.divider);
                 p.setStyle(Paint.Style.STROKE);
-                canvas.drawRect(content.left, top, content.left + boxW, top + h, p);
+                float left = imageLeft(content, boxW, al);
+                canvas.drawRect(left, top, left + boxW, top + h, p);
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(theme.secondary);
                 p.setTextSize(12f * engine.typo.scaledDensity);
                 p.setTextAlign(Paint.Align.CENTER);
                 canvas.drawText("［图片" + (ib.alt.isEmpty() ? "" : "：" + ib.alt) + "］",
-                        content.left + boxW * 0.5f, top + h * 0.5f, p);
+                        left + boxW * 0.5f, top + h * 0.5f, p);
                 continue;
             }
             StaticLayout lay = engine.staticLayout(b);
@@ -118,6 +117,12 @@ public final class PagePainter {
             canvas.restore();
         }
         canvas.restore();
+    }
+
+    private static float imageLeft(RectF content, float width, int align) {
+        if (align == Style.ALIGN_LEFT) return content.left;
+        if (align == Style.ALIGN_RIGHT) return content.right - width;
+        return content.left + (content.width() - width) * 0.5f;
     }
 
     private static void drawHighlight(Canvas canvas, StaticLayout lay, Block b, Page.Piece pc,

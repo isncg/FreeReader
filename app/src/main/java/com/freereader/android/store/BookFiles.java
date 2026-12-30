@@ -11,6 +11,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 
 /** 书籍文件存储：导入后复制到 files/books/<sha1前16位>/book.txt（只读原文件不改写）。 */
@@ -103,6 +104,17 @@ public final class BookFiles {
         }
     }
 
+    static void copyLimited(InputStream in, OutputStream out, long maxBytes) throws IOException {
+        long total = 0;
+        byte[] buf = new byte[1 << 16];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) throw new IOException("文件太大（>" + (maxBytes / (1024 * 1024)) + "MB）");
+            out.write(buf, 0, n);
+        }
+    }
+
     /** 流式拷贝 src 到 files/books/<id>/book.<ext>（先写 .tmp 再改名）；超过 maxBytes 抛 IOException。 */
     public static void copyFileToPrivate(Context ctx, String id, File src, String ext, long maxBytes) throws IOException {
         File dir = new File(new File(ctx.getFilesDir(), "books"), id);
@@ -111,15 +123,8 @@ public final class BookFiles {
         File dst = new File(dir, "book." + e);
         if (dst.exists()) return;
         File tmp = new File(dir, "book." + e + ".tmp");
-        long total = 0;
         try (InputStream in = new FileInputStream(src); FileOutputStream fo = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                total += n;
-                if (total > maxBytes) throw new IOException("文件太大（>" + (maxBytes / (1024 * 1024)) + "MB）");
-                fo.write(buf, 0, n);
-            }
+            copyLimited(in, fo, maxBytes);
         } catch (IOException ex) {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
