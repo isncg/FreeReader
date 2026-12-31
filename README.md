@@ -5,7 +5,7 @@
 - [ ] iOS
 ## AI 找书
 
-*该功能有可能会消耗较多token*
+*token is all you need, for freedom*
 
 App 内置 AI Agent，以 browser use 方式全自动抓取互联网图书资源。可对在线阅读的图书做摘抄。
 
