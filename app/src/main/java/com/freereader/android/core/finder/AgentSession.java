@@ -115,7 +115,8 @@ public final class AgentSession {
     }
 
     public static final class Outcome {
-        public String status = "ERROR"; // DONE | ANSWERED | GAVE_UP | ERROR
+        public String status = "ERROR"; // DONE | ANSWERED | GAVE_UP | PAUSED | ERROR
+        public boolean usageLimited;
         public String note = "";
         public String answer = "";      // ANSWERED：直接回答用户的正文
         /** ANSWERED 是模型直接输出文字（没调 answer 工具）完成的：文字已经作为 assistant 消息显示过，UI 不要再加一条「回答」行。 */
@@ -235,6 +236,12 @@ public final class AgentSession {
             if (listener != null) listener.onStepStart(step);
             AiClient.Response resp = AiClient.chat(cfg, history, tools, transport);
             if (!resp.ok) {
+                if (resp.usageLimited) {
+                    out.status = "PAUSED";
+                    out.usageLimited = true;
+                    out.answer = resp.error + "。任务已暂停，额度恢复后回复「继续」。可在设置中管理用量。";
+                    return out;
+                }
                 out.status = "ERROR";
                 out.error = resp.error;
                 out.trace.add("step" + step + " model error: " + resp.error);

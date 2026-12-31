@@ -1,11 +1,12 @@
 package com.freereader.android.core.ai;
 
-/** 模型接入配置（OpenAI 兼容 /chat/completions）。用户自配，存 App 私有配置，不写日志。 */
+/** 每次任务的接入方式快照。订阅凭证始终留在独立适配器里。 */
 public final class AiConfig {
 
     public String baseUrl = "https://api.deepseek.com";
     public String apiKey = "";
     public String model = "deepseek-flash";
+    public AiClient.Subscription subscription;
     /** 默认单次找书最多工具步数：1 步 = 一次模型请求 + 一个工具调用（open/click/snapshot…）。
      *  一次搜索往往要 open 搜索页 + click 结果 + 翻页/回退，12 步几次搜索就用光 → 提到 40。 */
     public static final int DEFAULT_MAX_STEPS = 40;
@@ -15,6 +16,7 @@ public final class AiConfig {
     public int maxSteps = DEFAULT_MAX_STEPS;
 
     public boolean ready() {
+        if (subscription != null) return subscription.ready();
         return apiKey != null && !apiKey.trim().isEmpty() && baseUrl != null && !baseUrl.trim().isEmpty();
     }
 

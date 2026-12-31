@@ -74,7 +74,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * AI 找书（F1 + 浏览器 Agent）：模型（OpenAI 兼容，用户自配 key）通过工具（open/click/click_text/back/
+ * AI 找书（F1 + 浏览器 Agent）：模型（兼容 API 或 ChatGPT 订阅）通过工具（open/click/click_text/back/
  * snapshot/wait_login/finish/give_up）驱动内置 WebView 浏览公开网页；需要登录时把页面交给用户本人操作。
  * 找到候选后：txt 直链直接下载校验入库；网盘链接在页面里打开，登录由用户完成，下载被 WebView 捕获（带 Cookie）。
  * 全工程唯一允许联网的 Activity；网络代码在 finder 包（Http / Downloader / AiHttp / WebBrowser）。
@@ -86,6 +86,7 @@ public final class FinderActivity extends Activity {
     private ExecutorService worker;
     private EditText input;
     private TextView status;
+    private TextView planUsage;
     private ListView transcriptList;
     private TextView emptyView;
     private WebView webView;
@@ -254,6 +255,7 @@ public final class FinderActivity extends Activity {
         super.onResume();
         activityResumed = true;
         foreground = this;
+        planUsage.setVisibility(prefs.useChatGpt() ? View.VISIBLE : View.GONE);
         // 设置页可能改了 UA / 模型配置：回到找书页立即生效
         if (browser != null) {
             browser.setUserAgent(UserAgents.resolve(prefs.uaMode(), prefs.uaCustom()));
@@ -302,6 +304,11 @@ public final class FinderActivity extends Activity {
     }
 
     private String modelLine() {
+        if (prefs.useChatGpt()) {
+            String model = prefs.chatGptModel();
+            return "模型：ChatGPT 订阅 · " + (model.isEmpty() ? "自动选择" : model)
+                    + (loadCfg().ready() ? "" : "（请在设置中登录授权）");
+        }
         return "模型：" + prefs.aiModel() + " @ " + prefs.aiEndpoint()
                 + (prefs.aiKey().isEmpty() ? "（未配 key，去底部「设置」里填）" : "");
     }
@@ -351,7 +358,7 @@ public final class FinderActivity extends Activity {
     }
 
     private void openSettings() {
-        toast("请先在「设置」里配置模型 API Key");
+        toast(prefs.useChatGpt() ? "请先在设置中登录 ChatGPT 并授权使用订阅额度" : "请先配置 API Key 或选择 ChatGPT 订阅");
         startActivity(new Intent(this, SettingsActivity.class));
     }
 
@@ -466,14 +473,14 @@ public final class FinderActivity extends Activity {
     }
 
     /** 每轮结束让 AI 总结/更新对话标题（标题显示在顶部，也存进历史列表）。 */
-    private void refreshTitleAsync() {
+    private void refreshTitleAsync(AiConfig cfg) {
         final String idAt = chatId;
         final String fallbackText = lastQuery;
         final List<AiClient.Message> snapshot = new ArrayList<>(chat.history);
         titleWorker.execute(() -> {
             String t;
             try {
-                t = ChatTitle.generate(loadCfg(), snapshot, fallbackText, new AiHttp());
+                t = ChatTitle.generate(cfg, snapshot, fallbackText, new AiHttp());
             } catch (Throwable e) {
                 t = ChatTitle.fallback(fallbackText);
             }
@@ -760,6 +767,22 @@ public final class FinderActivity extends Activity {
         imageBar.setOnClickListener(v -> clearPendingImage());
         root.addView(imageBar);
 
+        planUsage = new TextView(this);
+        planUsage.setText("使用 ChatGPT 订阅额度 · 管理用量 ↗");
+        planUsage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        planUsage.setTextColor(0xFF2F6B4F);
+        planUsage.setPadding(dp(14), dp(5), dp(14), dp(5));
+        planUsage.setVisibility(prefs.useChatGpt() ? View.VISIBLE : View.GONE);
+        planUsage.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ChatGptAccount.USAGE_URL))
+                        .addCategory(Intent.CATEGORY_BROWSABLE));
+            } catch (RuntimeException e) {
+                toast("无法启动系统浏览器");
+            }
+        });
+        root.addView(planUsage);
+
         // 聊天输入栏（底部）：说书名/作者，或描述想看什么样的书；也可以发一张图片
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -890,12 +913,7 @@ public final class FinderActivity extends Activity {
     }
 
     private AiConfig loadCfg() {
-        AiConfig c = new AiConfig();
-        c.baseUrl = prefs.aiEndpoint();
-        c.apiKey = prefs.aiKey();
-        c.model = prefs.aiModel();
-        c.maxSteps = AiConfig.DEFAULT_MAX_STEPS;
-        return c;
+        return ChatGptAccount.config(this, prefs);
     }
 
     // ---------- 搜索 / Agent ----------
@@ -943,7 +961,7 @@ public final class FinderActivity extends Activity {
         persist(); // 先落盘：用户的问题不能丢
         hideWebView(); // 自动搜索期间不显示页面，只在消息列表里看进度
         setStatus(img == null ? "正在找书…" : "正在看图…");
-        worker.execute(() -> runAgent(raw, null, images));
+        worker.execute(() -> runAgent(raw, null, images, cfg));
     }
 
     /** 点自己的消息：编辑后重新发送（截断这条及其之后的对话历史/消息行，再按新内容重发；原附带的图片保留）。 */
@@ -1131,11 +1149,10 @@ public final class FinderActivity extends Activity {
     }
 
     private void runAgent(final String text, final String bootstrap) {
-        runAgent(text, bootstrap, null);
+        runAgent(text, bootstrap, null, loadCfg());
     }
 
-    private void runAgent(final String text, final String bootstrap, final List<String> images) {
-        final AiConfig cfg = loadCfg();
+    private void runAgent(final String text, final String bootstrap, final List<String> images, final AiConfig cfg) {
         if (!cfg.ready()) {
             busy = false;
             agentRunning = false;
@@ -1203,10 +1220,10 @@ public final class FinderActivity extends Activity {
         final AgentSession.Outcome o = AgentSession.turn(chat, q, text, bootstrap, images, cfg, browser, new AiHttp(), listener, excerptSink);
         Log.line("finder", "agent 结束 status=" + o.status + " steps=" + o.steps + " 候选=" + o.candidates.size()
                 + " 耗时=" + (System.currentTimeMillis() - t0) + "ms");
-        runOnUiThread(() -> handleOutcome(o));
+        runOnUiThread(() -> handleOutcome(o, cfg));
     }
 
-    private void handleOutcome(AgentSession.Outcome o) {
+    private void handleOutcome(AgentSession.Outcome o, AiConfig cfg) {
         agentRunning = false;
         busy = false;
         if (isFinishing() || isDestroyed()) return;
@@ -1224,7 +1241,7 @@ public final class FinderActivity extends Activity {
         } else if ("PAUSED".equals(o.status)) {
             // 摘抄/抄录任务到步数上限：不算出错，提示回「继续」接着抄
             transcript.notice(o.answer == null || o.answer.isEmpty() ? "已达到本轮步数上限，回复「继续」接着抄。" : o.answer);
-            status.setText("已暂停：回复「继续」接着抄");
+            status.setText(o.usageLimited ? "订阅额度受限，已暂停。设置中可管理用量" : "已暂停：回复「继续」接着抄");
         } else {
             transcript.error(o.error);
             status.setText("出错：" + o.error);
@@ -1236,10 +1253,11 @@ public final class FinderActivity extends Activity {
         hideWebView();
         refreshTranscript(true);
         persist();             // 消息列表 + 模型历史落盘
-        refreshTitleAsync();   // AI 总结/更新对话标题
+        // 同一轮沿用发送时的模型；订阅失败或额度暂停后不再额外请求标题。
+        if (!o.usageLimited && (cfg.subscription == null || !"ERROR".equals(o.status))) refreshTitleAsync(cfg);
         Capture pc = pendingCapture;
         pendingCapture = null;
-        if (pc != null) tryStartCaptured(pc);
+        if (pc != null && !o.usageLimited) tryStartCaptured(pc);
     }
 
     private void onPick(Candidate c) {

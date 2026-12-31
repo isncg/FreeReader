@@ -195,7 +195,30 @@ public final class Prefs {
         sp.edit().putInt("ttsSpeakers." + modelId, n).apply();
     }
 
-    // ---------- AI 找书模型配置（OpenAI 兼容；key 只存本机私有 SharedPreferences，不写日志） ----------
+    // ---------- AI 找书：保留原 API 配置，订阅凭证不进入 SharedPreferences ----------
+
+    public boolean useChatGpt() {
+        return sp.getBoolean("useChatGpt", false);
+    }
+
+    public void setUseChatGpt(boolean enabled) {
+        sp.edit().putBoolean("useChatGpt", enabled).apply();
+    }
+
+    public boolean firstChatGptUse(String registrationId) {
+        String key = "chatGptWelcome." + registrationId;
+        if (sp.getBoolean(key, false)) return false;
+        sp.edit().putBoolean(key, true).apply();
+        return true;
+    }
+
+    public String chatGptModel() {
+        return sp.getString("chatGptModel", ""); // 空 = 从当前授权可用列表自动选择
+    }
+
+    public void setChatGptModel(String model) {
+        sp.edit().putString("chatGptModel", model).apply();
+    }
 
     public String aiEndpoint() {
         return sp.getString("aiEndpoint", "https://api.deepseek.com");

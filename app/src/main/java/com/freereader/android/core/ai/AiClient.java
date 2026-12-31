@@ -18,6 +18,12 @@ public final class AiClient {
         String post(String url, Map<String, String> headers, String body) throws Exception;
     }
 
+    /** 与兼容 API 的传输层互斥，不能把订阅凭证送到自定义 endpoint。 */
+    public interface Subscription {
+        boolean ready();
+        Response chat(String model, List<Message> history, List<Map<String, Object>> tools);
+    }
+
     public static final class ToolCall {
         public String id = "";
         public String name = "";
@@ -142,6 +148,8 @@ public final class AiClient {
         public String reasoning = "";
         public String finish = "";
         public String error = "";
+        public String errorCode = "";
+        public boolean usageLimited;
         public int promptTokens;
         public int completionTokens;
         public final List<ToolCall> toolCalls = new ArrayList<>();
@@ -153,6 +161,11 @@ public final class AiClient {
     public static Response chat(AiConfig cfg, List<Message> history, List<Map<String, Object>> tools,
                                 Transport transport) {
         Response r = new Response();
+        if (cfg != null && cfg.subscription != null) {
+            if (cfg.ready()) return cfg.subscription.chat(cfg.model, history, tools);
+            r.error = "请在设置中登录 ChatGPT 并授权使用订阅额度";
+            return r;
+        }
         if (cfg == null || !cfg.ready()) {
             r.error = "未配置模型（缺 endpoint 或 API key）";
             return r;

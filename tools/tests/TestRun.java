@@ -12,6 +12,8 @@ public final class TestRun {
         runSuite("paginator", TestPaginator::run);
         runSuite("finder", TestFinder::run);
         runSuite("agent", TestAgent::run);
+        runSuite("subscription", TestSubscription::run);
+        runSuite("responses", TestChatGptResponses::run);
         runSuite("transcript", TestTranscript::run);
         runSuite("history", TestChatStore::run);
         runSuite("markdown", TestMarkdown::run);

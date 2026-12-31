@@ -13,6 +13,8 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -32,7 +34,7 @@ import java.util.concurrent.Executors;
 
 /**
  * 设置页（底部主菜单第三项）：AI 找书模型配置、找书内置浏览器 UA、朗读引擎、排版样张、关于。
- * 网络只用于「测试连接」（复用 finder 包里的 AiHttp），不读不传其它数据；key 只存本机私有配置。
+ * 模型测试、ChatGPT 登录及订阅管理的联网逻辑均由 finder 提供。
  */
 public final class SettingsActivity extends Activity {
 
@@ -42,6 +44,7 @@ public final class SettingsActivity extends Activity {
     private EditText eKey;
     private EditText eModel;
     private TextView aiStatus;
+    private ChatGptSettings subscription;
     private TextView uaLabel;
     private TextView engRow;
     private volatile boolean sampleRunning = false;
@@ -57,6 +60,7 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        subscription.cancel("");
         worker.shutdownNow();
     }
 
@@ -90,33 +94,46 @@ public final class SettingsActivity extends Activity {
         root.addView(sv);
 
         // ---------- AI 找书模型 ----------
-        addSection(ll, "AI 找书模型（OpenAI 兼容）");
+        addSection(ll, "AI 找书模型");
+        RadioGroup modes = new RadioGroup(this);
+        RadioButton api = new RadioButton(this);
+        api.setId(View.generateViewId());
+        api.setText("OpenAI 兼容 API（使用自己的 Key）");
+        RadioButton plan = new RadioButton(this);
+        plan.setId(View.generateViewId());
+        plan.setText("ChatGPT 订阅");
+        modes.addView(api);
+        modes.addView(plan);
+        ll.addView(modes);
+        LinearLayout apiPanel = new LinearLayout(this);
+        apiPanel.setOrientation(LinearLayout.VERTICAL);
+        ll.addView(apiPanel);
         TextView tip = new TextView(this);
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tip.setTextColor(0xFF666666);
-        tip.setText("Key 只保存在本机应用私有配置里，不写日志、不上传。\n"
+        tip.setText("API Key 只保存在本机，并仅用于向你配置的服务鉴权。\n"
                 + "默认 DeepSeek：https://api.deepseek.com ，模型 deepseek-flash。");
-        ll.addView(tip);
+        apiPanel.addView(tip);
 
         eEndpoint = new EditText(this);
         eEndpoint.setHint("Endpoint（如 https://api.deepseek.com）");
         eEndpoint.setText(prefs.aiEndpoint());
         eEndpoint.setSingleLine(true);
         eEndpoint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        ll.addView(eEndpoint);
+        apiPanel.addView(eEndpoint);
         eKey = new EditText(this);
         eKey.setHint("API Key");
         eKey.setText(prefs.aiKey());
         eKey.setSingleLine(true);
         eKey.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         eKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        ll.addView(eKey);
+        apiPanel.addView(eKey);
         eModel = new EditText(this);
         eModel.setHint("模型（如 deepseek-flash）");
         eModel.setText(prefs.aiModel());
         eModel.setSingleLine(true);
         eModel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        ll.addView(eModel);
+        apiPanel.addView(eModel);
 
         LinearLayout aiBtnRow = new LinearLayout(this);
         aiBtnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -133,14 +150,23 @@ public final class SettingsActivity extends Activity {
             testAi();
         });
         aiBtnRow.addView(test);
-        ll.addView(aiBtnRow);
+        apiPanel.addView(aiBtnRow);
 
         aiStatus = new TextView(this);
         aiStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         aiStatus.setTextColor(0xFF666666);
         aiStatus.setText("模型：" + prefs.aiModel() + " @ " + prefs.aiEndpoint()
                 + (prefs.aiKey().isEmpty() ? "（未配 key）" : ""));
-        ll.addView(aiStatus);
+        apiPanel.addView(aiStatus);
+        subscription = new ChatGptSettings(this, prefs, worker);
+        ll.addView(subscription);
+        modes.setOnCheckedChangeListener((group, id) -> {
+            boolean usePlan = id == plan.getId();
+            if (prefs.useChatGpt() != usePlan) prefs.setUseChatGpt(usePlan);
+            apiPanel.setVisibility(usePlan ? View.GONE : View.VISIBLE);
+            subscription.activate(usePlan);
+        });
+        modes.check(prefs.useChatGpt() ? plan.getId() : api.getId());
 
         // ---------- 浏览器 UA ----------
         addSection(ll, "找书内置浏览器");
@@ -379,9 +405,16 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        subscription.setForeground(true);
         if (prefs != null && engRow != null) {
             engRow.setText("当前音色：" + TtsService.modelLabel(this));
         }
+    }
+
+    @Override
+    protected void onPause() {
+        subscription.setForeground(false);
+        super.onPause();
     }
 
     // ---------- 排版样张 ----------
