@@ -48,7 +48,9 @@ public final class ChatGptAccount {
 
     public static AiConfig config(Context ctx, Prefs prefs) {
         AiConfig cfg = new AiConfig();
-        if (prefs.useChatGpt()) {
+        boolean subscription = prefs.useChatGpt();
+        cfg.reasoningEffort = prefs.aiReasoningEffort(subscription);
+        if (subscription) {
             cfg.baseUrl = "";
             cfg.subscription = get(ctx).session.bind();
             cfg.model = prefs.chatGptModel();

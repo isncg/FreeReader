@@ -1,6 +1,8 @@
 package com.freereader.android.finder;
 
 import com.freereader.android.core.ai.AiClient;
+import com.freereader.android.core.ai.AiConfig;
+import com.freereader.android.core.util.Json;
 import com.freereader.android.finder.ChatGptOAuth.Grant;
 
 import java.io.IOException;
@@ -65,7 +67,7 @@ public final class TestChatGptSession {
     }
 
     static AiClient.Response ping(AiClient.Subscription s, String model) {
-        return s.chat(model, List.of(AiClient.Message.user("Hello")), null);
+        return s.chat(model, AiConfig.Effort.DEFAULT, List.of(AiClient.Message.user("Hello")), null);
     }
 
     public static void main(String[] args) throws Exception {
@@ -98,11 +100,20 @@ public final class TestChatGptSession {
         session.connect(grant("u", scope, 1));
         AiClient.Subscription s = session.bind();
         check(s.ready() && ping(s, "").ok && api.chosen.contains("plan-one"), "自动选择实际模型");
+        check(!((Map<?, ?>) Json.parse(api.chosen)).containsKey("reasoning"), "订阅默认不传推理参数");
         check(api.refreshes == 1 && store.g.refreshToken.equals("new-1"), "先刷新并保存轮换凭证");
         check(ping(s, "plan-two").ok && api.chosen.contains("plan-two") && api.lists == 1, "选模型和本次授权列表缓存");
         check(!ping(s, "unknown").ok && api.posts == 2, "无权限的型号不能擅自替换或调用");
         api.reject = 1;
         check(ping(s, "").ok && api.posts == 4 && api.refreshes == 2, "401 只补一次刷新");
+        AiConfig cfg = new AiConfig();
+        cfg.subscription = s;
+        cfg.model = "plan-two";
+        cfg.reasoningEffort = AiConfig.Effort.XHIGH;
+        check(AiClient.ping(cfg, null).ok, "订阅测试连接");
+        Map<?, ?> request = (Map<?, ?>) Json.parse(api.chosen);
+        check("xhigh".equals(Json.firstString(request, "reasoning.effort")) && !request.containsKey("reasoning_effort"),
+                "订阅请求用嵌套推理等级");
         api.fail = true;
         check(!ping(s, "").error.contains("secret-error"), "不返回异常原文");
         api.fail = false;

@@ -1,6 +1,7 @@
 package com.freereader.android.finder;
 
 import com.freereader.android.core.ai.AiClient;
+import com.freereader.android.core.ai.AiConfig;
 import com.freereader.android.core.ai.ChatGptResponses;
 import com.freereader.android.finder.ChatGptOAuth.Grant;
 
@@ -159,13 +160,14 @@ final class ChatGptSession {
         return new AiClient.Subscription() {
             public boolean ready() { return available && expected == generation; }
 
-            public AiClient.Response chat(String model, List<AiClient.Message> history, List<Map<String, Object>> tools) {
+            public AiClient.Response chat(String model, AiConfig.Effort effort, List<AiClient.Message> history,
+                                          List<Map<String, Object>> tools) {
                 try {
                     return authorized(expected, g -> {
                         Map<String, String> ids = models(expected, g, false);
                         String selected = model == null || model.isEmpty() ? ids.keySet().iterator().next() : model;
                         if (!ids.containsKey(selected)) return failure("已选模型不在订阅列表中，请在设置中重新选择");
-                        String body = ChatGptResponses.body(selected, history, tools);
+                        String body = ChatGptResponses.body(selected, effort, history, tools);
                         if (!ready()) throw new ChatGptApi.Unauthorized();
                         return api.infer(g.accessToken, body);
                     });

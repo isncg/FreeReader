@@ -138,6 +138,7 @@ public final class TestAgent {
         eq(Json.select(req, "messages[]").size(), 2, "chat body messages");
         eq(Json.select(req, "tools[]").size(), 18, "chat body tools");
         eq(Json.firstString(req, "tool_choice"), "auto", "chat body tool_choice");
+        check(!req.containsKey("reasoning_effort"), "默认不覆盖模型的推理等级");
 
         // assistant 消息必须带 reasoning_content 回传（DeepSeek thinking 模式要求）
         List<AiClient.Message> h2 = new ArrayList<>();
@@ -148,8 +149,11 @@ public final class TestAgent {
         tc.arguments = "{\"url\":\"https://a.test\"}";
         h2.add(AiClient.Message.assistant("", "想一下", Arrays.asList(tc)));
         h2.add(AiClient.Message.tool("c1", "open", "{\"ok\":true}"));
+        cfg.reasoningEffort = AiConfig.Effort.HIGH;
         AiClient.chat(cfg, h2, AgentTools.definitions(), t);
         Map<?, ?> req2 = (Map<?, ?>) Json.parse(bodies.get(1));
+        eq(Json.firstString(req2, "reasoning_effort"), "high", "工具调用后仍使用选定推理等级");
+        check(!req2.containsKey("reasoning"), "兼容 API 不用 Responses 的嵌套参数");
         List<Object> sent = Json.select(req2, "messages[]");
         eq(sent.size(), 3, "chat echoes messages count");
         eq(Json.firstString(sent.get(1), "reasoning_content"), "想一下", "chat echoes reasoning_content");
@@ -171,6 +175,14 @@ public final class TestAgent {
 
         check(AiClient.ping(cfg, t).ok, "ping ok");
         eq(urls.size(), 3, "ping called transport");
+        for (String id : new String[]{"none", "minimal", "low", "medium", "high", "xhigh", "max"}) {
+            cfg.reasoningEffort = AiConfig.Effort.fromId(id);
+            AiClient.ping(cfg, t);
+            eq(Json.firstString(Json.parse(bodies.get(bodies.size() - 1)), "reasoning_effort"), id, "测试连接推理等级 " + id);
+        }
+        cfg.reasoningEffort = AiConfig.Effort.fromId("unknown");
+        AiClient.ping(cfg, t);
+        check(!((Map<?, ?>) Json.parse(bodies.get(bodies.size() - 1))).containsKey("reasoning_effort"), "未知配置回到模型默认");
     }
 
     private static void tools() {

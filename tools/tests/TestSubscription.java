@@ -19,9 +19,11 @@ public final class TestSubscription {
         boolean limit;
         int calls;
         public boolean ready() { return connected; }
-        public AiClient.Response chat(String model, List<AiClient.Message> history, List<Map<String, Object>> tools) {
+        public AiClient.Response chat(String model, AiConfig.Effort effort, List<AiClient.Message> history,
+                                      List<Map<String, Object>> tools) {
             calls++;
             eq(model, "plan-a", "订阅选择的模型");
+            check(effort == AiConfig.Effort.LOW, "订阅各类请求沿用所选推理等级");
             AiClient.Response r = new AiClient.Response();
             if (limit) {
                 r.usageLimited = true;
@@ -39,6 +41,7 @@ public final class TestSubscription {
         Plan plan = new Plan();
         c.subscription = plan;
         c.model = "plan-a";
+        c.reasoningEffort = AiConfig.Effort.LOW;
         AiClient.Transport noApi = (url, headers, body) -> { throw new AssertionError("不应请求 API Key 服务"); };
         c.apiKey = "test-only";
         check(!c.ready(), "订阅未登录，不能以已有 Key 代替授权");

@@ -30,6 +30,11 @@ public final class ChatGptResponses {
 
     /** 消息和工具定义与 chat/completions 共用，但不能直接序列化 Message.toWire()。 */
     public static String body(String model, List<AiClient.Message> history, List<Map<String, Object>> tools) {
+        return body(model, AiConfig.Effort.DEFAULT, history, tools);
+    }
+
+    public static String body(String model, AiConfig.Effort effort, List<AiClient.Message> history,
+                              List<Map<String, Object>> tools) {
         List<Object> input = new ArrayList<>();
         StringBuilder instructions = new StringBuilder();
         for (AiClient.Message m : history) {
@@ -63,6 +68,7 @@ public final class ChatGptResponses {
         }
         Map<String, Object> req = obj("model", model, "stream", true, "store", false,
                 "instructions", instructions.toString(), "input", input);
+        if (effort != AiConfig.Effort.DEFAULT) req.put("reasoning", obj("effort", effort.id));
         if (tools != null && !tools.isEmpty()) {
             List<Object> functions = new ArrayList<>();
             for (Map<String, Object> tool : tools) {

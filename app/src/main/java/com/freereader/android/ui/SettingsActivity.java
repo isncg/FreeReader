@@ -27,6 +27,7 @@ import com.freereader.android.diag.Log;
 import com.freereader.android.diag.SampleDump;
 import com.freereader.android.engine.TtsService;
 import com.freereader.android.finder.AiHttp;
+import com.freereader.android.finder.ChatGptAccount;
 import com.freereader.android.store.Prefs;
 
 import java.util.concurrent.ExecutorService;
@@ -105,6 +106,29 @@ public final class SettingsActivity extends Activity {
         modes.addView(api);
         modes.addView(plan);
         ll.addView(modes);
+        Button effort = new Button(this);
+        effort.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        effort.setOnClickListener(v -> {
+            boolean usePlan = prefs.useChatGpt();
+            AiConfig.Effort[] levels = AiConfig.Effort.values();
+            String[] labels = new String[levels.length];
+            for (AiConfig.Effort level : levels) {
+                labels[level.ordinal()] = level.id.isEmpty() ? level.label : level.label + "（" + level.id + "）";
+            }
+            new AlertDialog.Builder(this).setTitle("推理等级")
+                    .setSingleChoiceItems(labels, prefs.aiReasoningEffort(usePlan).ordinal(), (d, which) -> {
+                        prefs.setAiReasoningEffort(usePlan, levels[which]);
+                        effort.setText("推理等级：" + levels[which].label + "  ▾");
+                        d.dismiss();
+                    }).setNegativeButton("取消", null).show();
+        });
+        ll.addView(effort);
+        TextView effortHint = new TextView(this);
+        effortHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        effortHint.setTextColor(0xFF666666);
+        effortHint.setText("两种接入方式分别保存。等级越高，可能越慢、消耗更多额度。若模型不支持所选等级，请改回「跟随模型」。");
+        ll.addView(effortHint);
+
         LinearLayout apiPanel = new LinearLayout(this);
         apiPanel.setOrientation(LinearLayout.VERTICAL);
         ll.addView(apiPanel);
@@ -163,6 +187,7 @@ public final class SettingsActivity extends Activity {
         modes.setOnCheckedChangeListener((group, id) -> {
             boolean usePlan = id == plan.getId();
             if (prefs.useChatGpt() != usePlan) prefs.setUseChatGpt(usePlan);
+            effort.setText("推理等级：" + prefs.aiReasoningEffort(usePlan).label + "  ▾");
             apiPanel.setVisibility(usePlan ? View.GONE : View.VISIBLE);
             subscription.activate(usePlan);
         });
@@ -316,11 +341,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void testAi() {
-        final AiConfig cfg = new AiConfig();
-        cfg.baseUrl = prefs.aiEndpoint();
-        cfg.apiKey = prefs.aiKey();
-        cfg.model = prefs.aiModel();
-        cfg.maxSteps = AiConfig.DEFAULT_MAX_STEPS;
+        final AiConfig cfg = ChatGptAccount.config(this, prefs);
         aiStatus.setText("测试模型连接…");
         worker.execute(() -> {
             AiClient.Response r = AiClient.ping(cfg, new AiHttp());

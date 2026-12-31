@@ -3,6 +3,7 @@ package com.freereader.android.store;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.freereader.android.core.ai.AiConfig;
 import com.freereader.android.core.ir.Style;
 
 /** 用户排版设置（全局一份，SharedPreferences）。 */
@@ -203,6 +204,14 @@ public final class Prefs {
 
     public void setUseChatGpt(boolean enabled) {
         sp.edit().putBoolean("useChatGpt", enabled).apply();
+    }
+
+    public AiConfig.Effort aiReasoningEffort(boolean subscription) {
+        return AiConfig.Effort.fromId(sp.getString(subscription ? "chatGptReasoningEffort" : "aiReasoningEffort", ""));
+    }
+
+    public void setAiReasoningEffort(boolean subscription, AiConfig.Effort effort) {
+        sp.edit().putString(subscription ? "chatGptReasoningEffort" : "aiReasoningEffort", effort.id).apply();
     }
 
     public boolean firstChatGptUse(String registrationId) {

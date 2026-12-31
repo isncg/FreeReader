@@ -21,7 +21,7 @@ public final class AiClient {
     /** 与兼容 API 的传输层互斥，不能把订阅凭证送到自定义 endpoint。 */
     public interface Subscription {
         boolean ready();
-        Response chat(String model, List<Message> history, List<Map<String, Object>> tools);
+        Response chat(String model, AiConfig.Effort effort, List<Message> history, List<Map<String, Object>> tools);
     }
 
     public static final class ToolCall {
@@ -162,7 +162,7 @@ public final class AiClient {
                                 Transport transport) {
         Response r = new Response();
         if (cfg != null && cfg.subscription != null) {
-            if (cfg.ready()) return cfg.subscription.chat(cfg.model, history, tools);
+            if (cfg.ready()) return cfg.subscription.chat(cfg.model, cfg.reasoningEffort, history, tools);
             r.error = "请在设置中登录 ChatGPT 并授权使用订阅额度";
             return r;
         }
@@ -172,6 +172,7 @@ public final class AiClient {
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", cfg.model == null || cfg.model.trim().isEmpty() ? "deepseek-flash" : cfg.model.trim());
+        if (cfg.reasoningEffort != AiConfig.Effort.DEFAULT) body.put("reasoning_effort", cfg.reasoningEffort.id);
         List<Object> msgs = new ArrayList<>();
         for (Message m : history) msgs.add(m.toWire());
         body.put("messages", msgs);
