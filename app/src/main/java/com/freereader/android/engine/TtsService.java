@@ -24,6 +24,7 @@ import com.freereader.android.core.ir.Section;
 import com.freereader.android.core.shelf.ProgressIo;
 import com.freereader.android.core.tts.TtsCatalog;
 import com.freereader.android.core.tts.TtsController;
+import com.freereader.android.core.tts.TtsPlayback;
 import com.freereader.android.core.tts.VoiceCatalog;
 import com.freereader.android.diag.Log;
 import com.freereader.android.store.LibraryStore;
@@ -90,6 +91,7 @@ public final class TtsService extends Service {
 
     private static StartReq pending;
     private static TtsService inst;
+    private static final TtsPlayback playback = new TtsPlayback();
     private static final Map<Listener, String> listeners = new LinkedHashMap<>();
 
     // ---------- 静态入口（全部主线程） ----------
@@ -235,6 +237,16 @@ public final class TtsService extends Service {
         if (s != null) s.doPause();
     }
 
+    /** 试听引擎初始化前登记，通知/耳机恢复正文时能同步取消。 */
+    public static void beginPreview(Runnable stop) {
+        if (inst != null) inst.doPause();
+        playback.beginPreview(stop);
+    }
+
+    public static void endPreview(Runnable stop) {
+        playback.endPreview(stop);
+    }
+
     // ---------- 实例状态 ----------
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -257,7 +269,6 @@ public final class TtsService extends Service {
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
     private boolean focusHeld = false;
-    private boolean pausedByFocus = false;
 
     private MediaSession session;
     private NotificationManager nm;
@@ -387,6 +398,7 @@ public final class TtsService extends Service {
     private void begin(StartReq r) {
         if (closing) return;
         ensureForeground();
+        playback.beforeBookPlayback();
         // 已有朗读在跑（例如从另一本书/另一页重新开始）：先收掉旧引擎，不关服务
         if (engine != null || controller != null) {
             Log.line(TAG, "重新开始，释放旧引擎");
@@ -402,7 +414,6 @@ public final class TtsService extends Service {
                 closing = false;
                 controller = null;
             }
-            pausedByFocus = false;
         }
         bookId = r.bookId;
         bookTitle = r.bookTitle;
@@ -418,11 +429,12 @@ public final class TtsService extends Service {
 
         controller = new TtsController(sink);
         controller.setListener(ctrlListener);
-        controller.setRate(rate);
         String modelId = resolveActiveModel(this);
         if (!modelId.isEmpty() && !modelId.equals(new Prefs(this).ttsModelId())) {
             new Prefs(this).setTtsModelId(modelId);
+            rate = new Prefs(this).ttsRate();
         }
+        controller.setRate(rate);
         engine = new TtsEngine(this, engineCallback, modelId, new Prefs(this).ttsSpeaker(modelId));
         engine.setRate(rate);
         Log.line(TAG, "开始 书=《" + bookTitle + "》 sec=" + startSection + " off=" + startOffset
@@ -481,6 +493,7 @@ public final class TtsService extends Service {
         if (controller.state() == TtsController.State.PLAYING) {
             doPause();
         } else if (controller.state() == TtsController.State.PAUSED) {
+            playback.beforeBookPlayback();
             if (!focusHeld) acquireFocus();
             controller.resume();
         }
@@ -489,7 +502,8 @@ public final class TtsService extends Service {
 
     private void doPause() {
         if (controller == null) return;
-        if (controller.state() == TtsController.State.PLAYING) controller.pause();
+        if (starting) startPaused = true;
+        playback.pause(controller);
         updateNotification();
     }
 
@@ -518,14 +532,15 @@ public final class TtsService extends Service {
         Log.line(TAG, "音色模型偏好 → " + (want.isEmpty() ? "自动" : want));
         TtsController c = controller;
         Book b = c == null ? null : c.book();
-        if (b == null || c.state() == TtsController.State.IDLE || engine == null) {
+        if (engine == null || c == null || (!starting && (b == null || c.state() == TtsController.State.IDLE))) {
             // 当前没有在朗读：只记偏好，下次启动生效
             return true;
         }
         // 正在朗读/暂停：用新模型从当前句重开
-        int sec = c.sectionIndex();
-        int off = c.sentenceStart();
-        boolean wasPaused = c.state() == TtsController.State.PAUSED;
+        int sec = starting ? startSection : c.sectionIndex();
+        int off = starting ? startOffset : c.sentenceStart();
+        boolean wasPaused = starting ? startPaused : c.state() == TtsController.State.PAUSED;
+        if (starting) b = startBook;
         disarmWatchdog();
         restarting = true;
         if (engine != null) {
@@ -540,7 +555,7 @@ public final class TtsService extends Service {
         startSection = sec;
         startOffset = off;
         engine = new TtsEngine(this, engineCallback, want, new Prefs(this).ttsSpeaker(want));
-        engine.setRate(rate);
+        rate = c.setRate(engine.rate());
         Log.line(TAG, "切换朗读音色模型，从当前句重开 sec=" + sec + " off=" + off + " paused=" + wasPaused);
         updateNotification();
         engine.init();
@@ -689,24 +704,17 @@ public final class TtsService extends Service {
     // ---------- 音频焦点 ----------
 
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> main.post(() -> {
+        if (closing || inst != this) return;
         Log.line(TAG, "音频焦点变化 " + change);
         if (change == AudioManager.AUDIOFOCUS_GAIN) {
-            if (pausedByFocus && controller != null && controller.state() == TtsController.State.PAUSED) {
-                pausedByFocus = false;
-                controller.resume();
-            }
+            playback.resumeAfterFocus(controller);
         } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
             focusHeld = false;
-            pausedByFocus = false;
-            if (controller != null && controller.state() == TtsController.State.PLAYING) controller.pause();
+            playback.pause(controller);
             updateNotification();
         } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                 || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-            if (controller != null && controller.state() == TtsController.State.PLAYING) {
-                controller.pause();
-                pausedByFocus = true;
-                updateNotification();
-            }
+            playback.pauseForFocus(controller);
         }
     });
 

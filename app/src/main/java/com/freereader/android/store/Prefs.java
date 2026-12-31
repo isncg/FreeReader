@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import com.freereader.android.core.ai.AiConfig;
 import com.freereader.android.core.ir.Style;
+import com.freereader.android.core.tts.TtsTuning;
 
 /** 用户排版设置（全局一份，SharedPreferences）。 */
 public final class Prefs {
@@ -156,13 +157,28 @@ public final class Prefs {
 
     // ---------- 朗读（TTS） ----------
 
-    /** 朗读语速倍率（0.5–2.5，默认 1.0）。 */
+    /** 旧版全局语速只作初始值；阅读栏和高级设置都写当前模型。 */
     public float ttsRate() {
-        return clamp(sp.getFloat("ttsRate", 1.0f), 0.5f, 2.5f);
+        return ttsTuning(ttsModelId()).rate;
     }
 
     public void setTtsRate(float v) {
-        sp.edit().putFloat("ttsRate", clamp(v, 0.5f, 2.5f)).apply();
+        sp.edit().putFloat("ttsRate." + ttsModelId(), clamp(v, 0.5f, 2.5f)).apply();
+    }
+
+    public TtsTuning ttsTuning(String id) {
+        TtsTuning d = TtsTuning.DEFAULT;
+        return new TtsTuning(sp.getFloat("ttsRate." + id, sp.getFloat("ttsRate", d.rate)),
+                sp.getFloat("ttsNoise." + id, d.noiseScale),
+                sp.getFloat("ttsNoiseW." + id, d.noiseScaleW),
+                sp.getFloat("ttsSilence." + id, d.silenceScale));
+    }
+
+    public void setTtsTuning(String id, TtsTuning t) {
+        sp.edit().putFloat("ttsRate." + id, t.rate)
+                .putFloat("ttsNoise." + id, t.noiseScale)
+                .putFloat("ttsNoiseW." + id, t.noiseScaleW)
+                .putFloat("ttsSilence." + id, t.silenceScale).apply();
     }
 
     /** 当前朗读音色模型 id（TtsCatalog.Entry.id，模型数据目录名）；空串 = 自动取第一个已下载的。 */

@@ -11,9 +11,11 @@ import android.os.Looper;
 import com.freereader.android.core.tts.TtsAudio;
 import com.freereader.android.core.tts.TtsCatalog;
 import com.freereader.android.core.tts.TtsTextNormalize;
+import com.freereader.android.core.tts.TtsTuning;
 import com.freereader.android.diag.Log;
 import com.freereader.android.store.Prefs;
 import com.k2fsa.sherpa.onnx.GeneratedAudio;
+import com.k2fsa.sherpa.onnx.GenerationConfig;
 import com.k2fsa.sherpa.onnx.OfflineTts;
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig;
@@ -31,7 +33,7 @@ import java.util.concurrent.Executors;
  *  - 引擎 = APK 里的 jniLibs/arm64-v8a（libonnxruntime.so + libsherpa-onnx-jni.so）+ AAR 的 Java 接口类；
  *  - 音色 = files/tts/models/<id>/ 下的模型文件（由 {@link TtsDownloads} 下载、校验），
  *    同一时刻可保留多个模型，切换 = 用另一个模型目录重新 new OfflineTts；
- *  - 逐句朗读：每句用 OfflineTts.generate 合成 float[] 采样，再用 AudioTrack 流式播放（单声道）；
+ *  - 逐句朗读：每句用 OfflineTts.generateWithConfig 合成 float[] 采样，再用 AudioTrack 流式播放（单声道）；
  *  - 并行安全：合成/播放在单线程 worker 上做，stop() 用 generation 计数让旧任务的回调/播放立刻作废；
  *  - 回调统一 post 到主线程（与旧的系统 TextToSpeech 封装同一套 Callback）。
  */
@@ -55,6 +57,7 @@ public final class TtsEngine {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Callback cb;
     private final String modelId;
+    private final TtsTuning tuning;
     private final Object audioLock = new Object();
     private final ExecutorService synth = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "tts-synth");
@@ -109,10 +112,17 @@ public final class TtsEngine {
 
     /** @param speakerId 多说话人模型用的说话人 id（越界在加载后按实际说话人数 clamp） */
     public TtsEngine(Context c, Callback cb, String modelId, int speakerId) {
+        this(c, cb, modelId, speakerId, new Prefs(c).ttsTuning(modelId));
+    }
+
+    /** 试听可传未保存的参数；合成和预读共用本实例的配置与缓存。 */
+    public TtsEngine(Context c, Callback cb, String modelId, int speakerId, TtsTuning tuning) {
         this.ctx = c.getApplicationContext();
         this.cb = cb;
         this.modelId = modelId == null ? "" : modelId.trim();
         this.speakerId = Math.max(0, speakerId);
+        this.tuning = tuning;
+        this.rate = tuning.rate;
     }
 
     public void init() {
@@ -138,7 +148,7 @@ public final class TtsEngine {
                 }
                 File dir = TtsDownloads.modelDir(ctx, entry.id);
                 zhOnly = entry.zhOnly;
-                OfflineTtsConfig config = buildConfig(entry, dir);
+                OfflineTtsConfig config = buildConfig(entry, dir, tuning);
                 OfflineTts loaded;
                 try {
                     loaded = new OfflineTts((AssetManager) null, config);
@@ -195,7 +205,7 @@ public final class TtsEngine {
         });
     }
 
-    private static OfflineTtsConfig buildConfig(TtsCatalog.Entry e, File dir) {
+    private static OfflineTtsConfig buildConfig(TtsCatalog.Entry e, File dir, TtsTuning tuning) {
         String base = dir.getAbsolutePath();
         OfflineTtsModelConfig mc = new OfflineTtsModelConfig();
         if ("matcha".equals(e.kind)) {
@@ -212,8 +222,8 @@ public final class TtsEngine {
             v.setModel(abs(base, e.modelFile));
             v.setLexicon(abs(base, e.lexiconFile));
             v.setTokens(abs(base, e.tokensFile));
-            v.setNoiseScale(0.667f);
-            v.setNoiseScaleW(0.8f);
+            v.setNoiseScale(tuning.noiseScale);
+            v.setNoiseScaleW(tuning.noiseScaleW);
             v.setLengthScale(1.0f);
             mc.setVits(v);
         }
@@ -225,7 +235,7 @@ public final class TtsEngine {
         c.setRuleFsts(joinAbs(base, e.ruleFsts));
         c.setRuleFars(joinAbs(base, e.ruleFars));
         c.setMaxNumSentences(1);
-        c.setSilenceScale(0.2f);
+        c.setSilenceScale(tuning.silenceScale);
         return c;
     }
 
@@ -314,7 +324,7 @@ public final class TtsEngine {
         if (e == null || !TtsDownloads.isComplete(c, e)) return -1;
         OfflineTts tts = null;
         try {
-            OfflineTtsConfig config = buildConfig(e, TtsDownloads.modelDir(c, e.id));
+            OfflineTtsConfig config = buildConfig(e, TtsDownloads.modelDir(c, e.id), TtsTuning.DEFAULT);
             tts = new OfflineTts((AssetManager) null, config);
             int n = tts.numSpeakers();
             if (n > 0) new Prefs(c).setTtsSpeakerCount(e.id, n);
@@ -452,8 +462,13 @@ public final class TtsEngine {
         }
     }
 
-    private static CachedAudio synthOne(OfflineTts engine, String text, int sid, float speed) {
-        GeneratedAudio audio = engine.generate(text, sid, speed);
+    private CachedAudio synthOne(OfflineTts engine, String text, int sid, float speed) {
+        // 单句生成也显式传入停顿倍率，试听、正文和预读走同一条路径。
+        GenerationConfig config = new GenerationConfig();
+        config.setSid(sid);
+        config.setSpeed(speed);
+        config.setSilenceScale(tuning.silenceScale);
+        GeneratedAudio audio = engine.generateWithConfig(text, config);
         if (audio == null) return null;
         float[] samples = audio.getSamples();
         int sr = audio.getSampleRate();
@@ -625,11 +640,11 @@ public final class TtsEngine {
         ready = false;
         main.removeCallbacks(initTimeout);
         stop();
-        final OfflineTts toFree = tts;
-        tts = null;
         // 在合成 worker 上释放：单线程排队保证不跟正在跑的 generate 抢 native 指针
         try {
             synth.execute(() -> {
+                final OfflineTts toFree = tts;
+                tts = null;
                 if (toFree != null) {
                     try {
                         toFree.release();

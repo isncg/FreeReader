@@ -9,7 +9,9 @@ import com.freereader.android.core.text.SentenceSplitter;
 import com.freereader.android.core.tts.TtsCatalog;
 import com.freereader.android.core.tts.TtsController;
 import com.freereader.android.core.tts.TtsAudio;
+import com.freereader.android.core.tts.TtsPlayback;
 import com.freereader.android.core.tts.TtsTextNormalize;
+import com.freereader.android.core.tts.TtsTuning;
 import com.freereader.android.core.tts.VoiceCatalog;
 import com.freereader.android.core.tts.VoiceScorer;
 
@@ -33,11 +35,14 @@ public final class TestTts {
         controllerBasic();
         controllerSections();
         controllerPauseResume();
+        focusPause();
+        previewHandoff();
         controllerPrevNext();
         controllerWatchdogError();
         controllerStartPaused();
         controllerReplay();
         controllerRate();
+        tuning();
         controllerPrefetch();
         ttsTextNormalize();
         ttsAudioBuffer();
@@ -46,6 +51,35 @@ public final class TestTts {
         voiceCatalogList();
         ttsCatalogEntries();
         ttsCatalogStates();
+    }
+
+    private static void tuning() {
+        TtsTuning d = TtsTuning.DEFAULT;
+        check(d.rate == 1f && d.noiseScale == 0.667f && d.noiseScaleW == 0.8f
+                && d.silenceScale == 0.2f, "original VITS settings");
+        TtsTuning clear = TtsTuning.CLEAR;
+        check(clear.rate == 0.9f && clear.noiseScale == 0.5f && clear.noiseScaleW == 0.3f
+                && clear.silenceScale == 1f, "zh-ll clarity preset");
+        for (TtsTuning t : new TtsTuning[]{d, clear}) {
+            TtsTuning copy = TtsTuning.fromSliders(t.speedStep(), t.voiceStability(),
+                    t.rhythmStability(), t.pauseStep());
+            check(copy.rate == t.rate && copy.noiseScale == t.noiseScale
+                    && copy.noiseScaleW == t.noiseScaleW && copy.silenceScale == t.silenceScale,
+                    "editing without moving sliders preserves exact settings");
+        }
+        for (int step = 0; step <= 40; step++) {
+            TtsTuning t = TtsTuning.fromSliders(step, 500, 700, 9);
+            eq(t.speedStep(), step, "speed step round trip");
+            TestUtil.near(t.rate, 0.5 + step * 0.05, 0.00001, "speed in 0.05 increments");
+            check(t.noiseScale == 0.5f && t.noiseScaleW == 0.3f && t.silenceScale == 1f,
+                    "speed independent of stability and pause");
+        }
+        TtsTuning stable = TtsTuning.fromSliders(0, 1000, 1000, 0);
+        check(stable.noiseScale == 0f && stable.noiseScaleW == 0f && stable.silenceScale == 0.1f,
+                "higher stability lowers both noise scales");
+        TtsTuning bounded = new TtsTuning(9f, -1f, 5f, 0f);
+        check(bounded.rate == 2.5f && bounded.noiseScale == 0f && bounded.noiseScaleW == 1f
+                && bounded.silenceScale == 0.1f, "safe model parameter bounds");
     }
 
     // ---------- SentenceSplitter ----------
@@ -283,6 +317,67 @@ public final class TestTts {
         String lastSentence() {
             return sentences.isEmpty() ? "" : sentences.get(sentences.size() - 1);
         }
+    }
+
+    private static void focusPause() {
+        FakeSink sink = new FakeSink();
+        TtsController c = new TtsController(sink);
+        TtsPlayback playback = new TtsPlayback();
+        c.start(book("焦点恢复不应覆盖用户主动暂停。"), 0, 0);
+        playback.pauseForFocus(c);
+        check(c.state() == TtsController.State.PAUSED, "transient loss pauses the book");
+        playback.pause(c); // 试听或媒体暂停：即使已经暂停也要撤销自动恢复
+        playback.resumeAfterFocus(c);
+        check(c.state() == TtsController.State.PAUSED, "explicit pause overrides pending focus gain");
+        eq(sink.spoken.size(), 1, "focus gain does not replay after explicit pause");
+
+        c.resume();
+        playback.pauseForFocus(c);
+        playback.pauseForFocus(c);
+        playback.resumeAfterFocus(c);
+        playback.resumeAfterFocus(c);
+        eq(sink.spoken.size(), 3, "uninterrupted focus pause resumes exactly once");
+        playback.pause(c);
+        playback.pauseForFocus(c);
+        playback.resumeAfterFocus(c);
+        check(c.state() == TtsController.State.PAUSED, "manual pause survives focus loss and gain");
+    }
+
+    private static void previewHandoff() {
+        TtsPlayback playback = new TtsPlayback();
+        FakeSink bookSink = new FakeSink();
+        TtsController reader = new TtsController(bookSink);
+        reader.start(book("正文。"), 0, 0);
+        playback.pauseForFocus(reader);
+        playback.pause(reader);
+        FakeSink sampleSink = new FakeSink();
+        TtsController sample = new TtsController(sampleSink);
+        sample.startPaused(book("试听。"), 0, 0);
+        Runnable loading = sample::stop;
+        playback.beginPreview(loading);
+        playback.resumeAfterFocus(reader);
+        check(reader.state() == TtsController.State.PAUSED, "gain during preview does not start book");
+        playback.beforeBookPlayback(); // 媒体 Play，焦点仍在手也必须先取消初始化
+        check(sample.state() == TtsController.State.IDLE, "media play cancels pending preview first");
+        reader.resume();
+        sample.resume(); // 模拟延迟到达的就绪通知
+        eq(sampleSink.spoken.size(), 0, "cancelled preview cannot speak after book resumes");
+
+        playback.pause(reader);
+        TtsController active = new TtsController(sampleSink);
+        active.start(book("试听。"), 0, 0);
+        Runnable playing = active::stop;
+        playback.beginPreview(playing);
+        playback.endPreview(loading); // 旧弹窗迟到的清理不能解除新试听
+        playback.beforeBookPlayback();
+        check(active.state() == TtsController.State.IDLE, "new book stops active preview first");
+        playback.beforeBookPlayback();
+        eq(sampleSink.stops, 2, "each preview cancelled only once");
+
+        playback.beginPreview(playing);
+        playback.endPreview(playing);
+        playback.beforeBookPlayback();
+        eq(sampleSink.stops, 2, "dismissed preview is no longer retained");
     }
 
     private static void controllerBasic() {

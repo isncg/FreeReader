@@ -52,6 +52,8 @@ public final class VoiceManageActivity extends Activity {
     private LinearLayout speakerRow;
     private TextView speakerInfo;
     private TextView speakerBtn;
+    private TextView tuningBtn;
+    private TtsTuningDialog tuningDialog;
     private volatile boolean probingSpeakers = false;
     private String probedFor = "";
     private TextView catalogNotice;
@@ -111,11 +113,13 @@ public final class VoiceManageActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        if (tuningDialog != null) tuningDialog.stopPreview();
         ui.removeCallbacks(tick);
     }
 
     @Override
     protected void onDestroy() {
+        if (tuningDialog != null) tuningDialog.dismiss();
         super.onDestroy();
         ui.removeCallbacksAndMessages(null);
     }
@@ -195,6 +199,14 @@ public final class VoiceManageActivity extends Activity {
         speakerRow.addView(speakerBtn);
         speakerBtn.setOnClickListener(v -> onChooseSpeaker());
         ll.addView(speakerRow);
+        tuningBtn = chip("高级朗读设置…");
+        tuningBtn.setOnClickListener(v -> {
+            TtsCatalog.Entry active = TtsCatalog.find(TtsService.resolveActiveModel(this));
+            if (active == null) return;
+            tuningDialog = new TtsTuningDialog(this, prefs, active);
+            tuningDialog.show();
+        });
+        ll.addView(tuningBtn);
 
         addSection(ll, "可下载音色（离线中文 · 纯数据模型）");
         catalogNotice = new TextView(this);
@@ -413,6 +425,7 @@ public final class VoiceManageActivity extends Activity {
             setIfChanged(catalogNotice, "当前设备不是 arm64，无法使用内嵌朗读引擎（仅 arm64-v8a）。");
         }
         refreshSpeakerRow(activeEntry, activeId);
+        tuningBtn.setVisibility(ok && activeEntry != null ? View.VISIBLE : View.GONE);
         for (TtsCatalog.Entry e : TtsCatalog.all()) {
             CatRow row = catRows.get(e.id);
             if (row == null) continue;
